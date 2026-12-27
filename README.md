@@ -1,25 +1,53 @@
-# AD-IOE
-
-<p align="center">
+<div align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/adioe-logo.svg">
     <source media="(prefers-color-scheme: light)" srcset="assets/adioe-logo-light.svg">
-    <img src="assets/adioe-logo-light.svg" alt="AD-IOE logo" width="620">
+    <img src="assets/adioe-logo-light.svg" alt="AD-IOE — Investigate, Operate, Emulate" width="520">
   </picture>
-</p>
 
-<p align="center">
-  <img src="https://img.shields.io/badge/status-pre--release-orange.svg" alt="Status: pre-release">
-  <img src="https://img.shields.io/badge/Go-1.25-00ADD8.svg?logo=go&amp;logoColor=white" alt="Go 1.25">
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg" alt="Platforms: Windows, Linux, macOS">
-  <img src="https://img.shields.io/badge/CGO-disabled-success.svg" alt="CGO disabled">
-  <img src="https://img.shields.io/badge/lab%20validation-pending-yellow.svg" alt="Lab validation pending">
-</p>
+  <p><strong>Active Directory security across the full engagement lifecycle.</strong><br>
+  Fourteen pure-Go binaries. One workspace. One policy engine.</p>
 
-**AD-IOE** (suite acronym **ADIOE**) is a modular Go suite for the full Active Directory engagement lifecycle: **I**nvestigate, **O**perate and **E**mulate. Fourteen `adioe-*` binaries share one workspace format, one normalized environment model, and one policy engine, so evidence collected by one tool can be analyzed, acted on, and reported by another.
+  <p>
+    <img src="https://img.shields.io/badge/status-pre--release-orange.svg" alt="Status: pre-release">
+    <img src="https://img.shields.io/badge/Go-1.25-00ADD8.svg?logo=go&amp;logoColor=white" alt="Go 1.25">
+    <img src="https://img.shields.io/badge/CGO-disabled-success.svg" alt="CGO disabled">
+    <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg" alt="Platforms: Windows, Linux, macOS">
+    <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT">
+    <img src="https://img.shields.io/badge/lab%20validation-pending-yellow.svg" alt="Lab validation pending">
+  </p>
+</div>
 
 > [!IMPORTANT]
-> **Pre-release.** The v1.0 implementation is complete and the local build/vet/test suites pass, but AD-IOE has not yet been validated against a real AD/KDC/CA/SMB lab environment and has not been released. No signed artifacts or public installers are published. Use it only in authorized labs and engagements.
+> **Pre-release.** The v1.0 implementation and Phase 1 security hardening are complete, and the local build/vet/test suites pass. AD-IOE has **not** yet been validated against a live AD/KDC/CA/SMB lab and has no published signed releases. Use only in authorized labs and engagements.
+
+---
+
+## Why AD-IOE
+
+Most Active Directory tools are isolated scripts, single-purpose attack utilities, or reporting layers with no shared evidence model. **AD-IOE** connects the whole lifecycle around one local workspace (`<name>.adioe/`), one normalized environment model, and a fail-closed policy gate:
+
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <h3>Investigate</h3>
+      <p><strong>Read-only by construction.</strong></p>
+      <p>Parse offline evidence (NTDS, SAM, SECURITY, hives, PCAPs, DPAPI), capture live LDAP snapshots, and enumerate SMB/RPC hosts. Mutating adapter packages are not linked in.</p>
+    </td>
+    <td width="33%" valign="top">
+      <h3>Operate</h3>
+      <p><strong>Policy-gated &amp; audited.</strong></p>
+      <p>Run authorized Kerberos, AD, ADCS, host, and relay operations behind scope checks, bounded engagement authorization, <code>--confirm</code> flags, and a hash-chained audit trail.</p>
+    </td>
+    <td width="33%" valign="top">
+      <h3>Emulate</h3>
+      <p><strong>Detection &amp; telemetry validation.</strong></p>
+      <p>Stand up SMB/RPC/LLMNR/NBNS decoy sensors and execute YAML adversary scenarios through the same operate capability registry to verify defenses.</p>
+    </td>
+  </tr>
+</table>
+
+The design principle is simple: **Manticore does the bytes; AD-IOE does the meaning.** Protocol mechanics and format parsing stay behind `internal/adapters`; `internal/core` owns the model, rules, policy, workspace, and reporting.
 
 ---
 
@@ -27,49 +55,35 @@
 
 | | |
 |---|---|
-| **Focus** | Active Directory and Windows security across the engagement lifecycle |
-| **Pillars** | Investigate · Operate · Emulate |
-| **Binaries** | 14 tools named `adioe-<tool>` |
+| **Module** | `github.com/Ganron007/AD-IOE` (`go 1.25.0`, pure Go, `CGO_ENABLED=0`) |
+| **Binaries** | 14 tools named `adioe-<tool>`, packaged as pillar bundles |
 | **Workspace** | `<name>.adioe/` — manifest, hash-chained audit log, SQLite store, evidence, reports |
-| **Runtime** | Go 1.25, pure Go (`CGO_ENABLED=0`), local-first, no daemon |
-| **Provider** | [Manticore](https://github.com/TheManticoreProject/Manticore) pinned and vendored read-only |
-| **Status** | v1.0 implementation complete · pre-release · live lab validation pending |
-
----
-
-## Why AD-IOE
-
-Most AD tooling is either a collection script, a single-purpose attack tool, or a reporting layer with no shared evidence model. AD-IOE connects the whole lifecycle:
-
-- **Investigate** — parse offline evidence (NTDS, SAM, SECURITY, registry hives, PCAPs, DPAPI material), take read-only LDAP snapshots, and enumerate remote hosts over SMB/RPC without linking mutating code into the investigator binaries.
-- **Operate** — run authorized Kerberos, AD, ADCS, host and relay operations through a fail-closed policy gate, with scope checks, destructive-action confirmation, and a hash-chained audit trail.
-- **Emulate** — deploy decoy sensors and run YAML adversary scenarios through the same operate capability registry to validate detections and telemetry.
-- **Correlate** — every pillar writes the same normalized entities, findings and evidence references into one workspace, so a baseline diff or report can span offline and live sources.
-
-The design rule is simple: **Manticore does the bytes; AD-IOE does the meaning.** Protocol mechanics and format parsing stay in adapters. Core owns the model, rules, policy, workspace, and reporting.
+| **Rule catalog** | `AD-EXP-001–016`, `REG-PER-001–010`, `REG-REC-001`, `AD-PER-001–004`, `ADCS-001–009`, `ACT-001–009` |
+| **Provider** | [Manticore](https://github.com/TheManticoreProject/Manticore) (MIT) pinned and vendored read-only |
+| **License** | [MIT](LICENSE) |
 
 ---
 
 ## The suite
 
-| Pillar | Binary | What it does |
+| Pillar | Binary | Purpose |
 |---|---|---|
-| **Investigate** | `adioe-adforensics` | Offline AD/local secret and exposure analysis: NTDS, SAM, LSA/cache, DPAPI, KeyCredentialLink, registry, reports |
+| **Investigate** | `adioe-adforensics` | Offline AD/local secret & exposure analysis: NTDS, SAM, LSA/cache, DPAPI, KeyCredentialLink, registry, reports |
 | **Investigate** | `adioe-reghive` | Registry workbench: browse, triage, recover deleted items, replay logs, diff, offline edit-to-copy |
-| **Investigate** | `adioe-adsnap` | Read-only LDAP snapshot and AD audit: ACLs, delegation, RBCD, key credentials, ADCS posture, baseline diff |
+| **Investigate** | `adioe-adsnap` | Read-only LDAP snapshot & AD audit: ACLs, delegation, RBCD, key credentials, ADCS posture, baseline diff |
 | **Investigate** | `adioe-netenum` | Read-only SMB/RPC host enumeration: shares, sessions, services, tasks, registry, event logs, LSA, printers, DNS/DHCP/DFS/VSS |
 | **Investigate** | `adioe-capscope` | PCAP/PCAPNG ingestion: TCP reassembly, SMB/RPC/Kerberos/NTLM/LLMNR/NBNS events, timelines, activity findings |
 | **Operate** | `adioe-kerbops` | Kerberos tradecraft: TGT/TGS, roasting, S4U, U2U, FAST, PKINIT, forging, UnPAC, renew/validate |
 | **Operate** | `adioe-adops` | AD operations: DCSync, RBCD, shadow credentials, targeted Kerberoast, gMSA, ACL operations, backup key, SAMR, explicit export |
-| **Operate** | `adioe-adcsops` | ADCS enumeration and ESC posture, certificate request, PKINIT/PFX, request → TGT → UnPAC chain |
-| **Operate** | `adioe-winops` | Host operations: remote exec, services, tasks, registry/SMB writes, coercion, event-log clear, raw RPC, admin RPC wrappers |
+| **Operate** | `adioe-adcsops` | ADCS enumeration & ESC posture, certificate request, PKINIT/PFX, request → TGT → UnPAC chain |
+| **Operate** | `adioe-winops` | Host operations: remote exec, services, tasks, registry/SMB writes, coercion, event-log clear, raw RPC, admin wrappers |
 | **Operate** | `adioe-relayops` | LLMNR/NBNS poisoning, NTLM capture listeners, SMB2 and DCE/RPC relay |
 | **Emulate** | `adioe-decoy` | SMB/RPC/LLMNR/NBNS decoy sensor with NTLM capture and JSONL/workspace events |
 | **Emulate** | `adioe-scenarios` | Scripted adversary scenarios over the operate registry for detection validation |
 | **Utility** | `adioe-ticketkit` | Offline ticket/cache/keytab inspection, hash helpers, GPP decryption, error-code decoding |
-| **Utility** | `adioe-workspace` | Workspace init, info, verification and combined reporting |
+| **Utility** | `adioe-workspace` | Workspace init, info, verification, and combined reporting |
 
-Release bundles are split by pillar: `ADIOE-Investigate`, `ADIOE-Operate`, `ADIOE-Emulate`, and the combined `ADIOE-Suite`.
+Release bundles split cleanly by pillar: **`ADIOE-Investigate`**, **`ADIOE-Operate`**, **`ADIOE-Emulate`**, and the combined **`ADIOE-Suite`**.
 
 ---
 
@@ -77,7 +91,7 @@ Release bundles are split by pillar: `ADIOE-Investigate`, `ADIOE-Operate`, `ADIO
 
 ```mermaid
 flowchart LR
-    E["Evidence and live sources<br/>NTDS · SAM · SECURITY · hives · PCAP · LDAP · SMB/RPC"] --> A["Adapters<br/>Manticore / winacl boundary"]
+    E["Evidence & live sources<br/>NTDS · SAM · SECURITY · hives · PCAP · LDAP · SMB/RPC"] --> A["Adapters<br/>Manticore / winacl boundary"]
     A --> C["Core<br/>model · rules · policy · workspace · report"]
     C --> I["Investigate"]
     C --> O["Operate"]
@@ -87,39 +101,37 @@ flowchart LR
     M --> W
 ```
 
-- `internal/core` has no provider imports.
+- `internal/core` has **zero** provider imports.
 - Only `internal/adapters/...` may import Manticore or `winacl`.
-- Investigator binaries link only read-side adapter surfaces; a mechanical boundary test enforces this.
-- The full design, tool specifications, data model, policy model, rule catalog and decision log live in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+- Investigator binaries link only read-side adapter surfaces (`smb/read`, `rpc/read`, `directory/read`, `kerberos/ticket`, `keycred`, base `acl`).
+- Packs cannot call `net.Dial*` or `net.Listen*` directly; mechanical boundary tests enforce every rule above.
 
 ---
 
 ## Quick start
 
-Requirements: Go 1.25 or newer, and no C toolchain (the build is pure Go).
+Requirements: **Go 1.25+** and no C toolchain (pure Go build).
 
 ```powershell
-# From a source checkout
+# Build all 14 binaries
 $env:CGO_ENABLED = '0'
 go build -o .\bin\ ./cmd/...
 $env:PATH = "$PWD\bin;$env:PATH"
 
-# Create a case workspace
+# Initialize an investigation workspace
 adioe-workspace init .\case01 --kind case --profile investigate --scope-host dc01.lab.local
 
-# Offline investigation
+# Offline forensics & capture analysis
 adioe-adforensics triage .\evidence -w .\case01.adioe --format json
 adioe-reghive triage .\SYSTEM -w .\case01.adioe
-
-# Capture analysis
 adioe-capscope pcap ingest .\capture.pcapng -w .\case01.adioe
 
-# Read-only live enumeration (workspace scope must include the host)
+# Read-only live enumeration (scope must include the target)
 adioe-adsnap snapshot --dc dc01.lab.local -w .\case01.adioe --include-acls --include-adcs
 adioe-netenum rpc rpcdump --workspace .\case01.adioe dc01.lab.local
 ```
 
-Operate and emulate tools require an **engagement** workspace, a scoped target, a valid authorization window, and `--authorized`:
+Operate and emulate tools require an **engagement** workspace, scoped targets, a bounded authorization window, and `--authorized`:
 
 ```powershell
 adioe-workspace init .\eng01 --kind engagement --profile operate `
@@ -127,16 +139,25 @@ adioe-workspace init .\eng01 --kind engagement --profile operate `
   --valid-from 2026-12-20T00:00:00Z --valid-until 2027-01-20T00:00:00Z `
   --scope-host dc01.lab.local
 
-# Policy-checked dry run: no network I/O
+# Policy-checked dry run (no DNS lookup, no network I/O)
 adioe-kerbops gettgt -w .\eng01.adioe --authorized --dry-run `
   --dc dc01.lab.local -u alice -p $env:LAB_PASSWORD -d lab.local
 ```
 
-Use `--dry-run` on operate/emulate commands to evaluate policy and write an audit record without touching the network.
+<details>
+<summary><strong>Linux / macOS build snippet</strong></summary>
+
+```bash
+CGO_ENABLED=0 go build -o ./bin/ ./cmd/...
+export PATH="$PWD/bin:$PATH"
+adioe-workspace init ./case01 --kind case --profile investigate --scope-host dc01.lab.local
+```
+
+</details>
 
 ---
 
-## Workspace model
+## Workspace & safety model
 
 Every tool reads and writes the same local container:
 
@@ -146,26 +167,20 @@ case01.adioe/
 ├── manifest.jsonl     # SHA-256 artifact ledger
 ├── audit.jsonl        # hash-chained action ledger (started/final records)
 ├── workspace.db       # SQLite: snapshots, entities, relations, findings, timeline
-├── raw/               # ingested evidence, content-addressed
-├── reports/           # rendered Markdown/HTML/JSON/CSV
+├── raw/               # content-addressed ingested evidence
+├── reports/           # Markdown / HTML / JSON / CSV reports
 ├── exports/           # explicit secret exports (0600, never automatic)
 └── vault.bin          # optional Argon2id + AES-256-GCM secret vault
 ```
 
-The workspace is an evidence container, not an encrypted enclave. Protect it with OS permissions; use the optional vault for explicitly saved secrets.
+- **Read-only by construction** — investigator binaries cannot reach mutating adapter packages.
+- **Fail-closed policy** — engagement workspace, bounded authorization, target scope, `--authorized`, and flag-only `--confirm` for destructive capabilities.
+- **Resolved & pinned targets** — live authorization resolves A/AAAA records, checks exclusions on every address, enforces scoped ports, and dials pinned endpoints across `netenum`, `winops`, `adops`, `kerbops`, `adcsops`, relay/poison/decoy listeners, and `adsnap` plain/Kerberos LDAP. *(Verified LDAPS/StartTLS validates resolved addresses at authorization time but dials by hostname pending upstream Manticore support.)*
+- **Auditable execution** — a `started` record is committed before any target-side effect and finalized with duration and artifacts on success or error.
+- **Secret-aware by default** — no secrets in reports, manifests, or audit logs; private keys/exports use atomic `0600` helpers (`0700` dirs); KeyCredentialLink private material is rejected.
+- **Offline unit tests** — default tests use synthetic fixtures and fake transports only; live tests are env-gated.
 
----
-
-## Safety model
-
-- **Read-only by construction** for investigator binaries: mutating adapter packages are not linked in.
-- **Fail-closed policy** for operate/emulate: engagement workspace, bounded authorization, target scope, `--authorized`, and `--confirm` for destructive capabilities.
-- **Resolved target guard**: live authorization resolves A/AAAA records, checks exclusions on every address, enforces scoped ports, and pins dial endpoints for `netenum`, `winops`, `adops`, `kerbops`, `adcsops`, relay/poison/decoy listeners, and `adsnap` plain/Kerberos LDAP. Verified LDAPS/StartTLS validates resolved addresses at authorization but dials the logical hostname (documented DNS-rebinding residual pending upstream Manticore support).
-- **Auditable actions**: a `started` record is committed before target-side effects and finalized with duration and artifacts on success or error.
-- **Secret-aware by default**: no secrets in reports, manifests or audit logs; explicit exports only; KeyCredentialLink private material is rejected.
-- **No live network in default tests**: fixtures and fake transports only; live tests are environment-gated.
-
-See [`docs/SECURITY.md`](docs/SECURITY.md) for the threat model and known limitations.
+The workspace is an evidence container, not an encrypted enclave. Protect it with OS permissions (NTFS ACLs on Windows). See [`docs/SECURITY.md`](docs/SECURITY.md) for the full threat model and known limitations.
 
 ---
 
@@ -173,7 +188,7 @@ See [`docs/SECURITY.md`](docs/SECURITY.md) for the threat model and known limita
 
 | Document | Contents |
 |---|---|
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Canonical design: tool specs, layers, data model, policy, rule packs, Manticore utilization, roadmap, decision log |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Canonical design: tool specs, layers, data model, policy, rule packs, Manticore utilization, decision log |
 | [`docs/USER-GUIDE.md`](docs/USER-GUIDE.md) | End-user guide: build, workspaces, target authorization, tool reference, limitations |
 | [`docs/SECURITY.md`](docs/SECURITY.md) | Threat model, trust boundaries, secret handling, parser risks |
 | [`docs/COOKBOOK.md`](docs/COOKBOOK.md) | Operational examples per tool |
@@ -184,65 +199,48 @@ See [`docs/SECURITY.md`](docs/SECURITY.md) for the threat model and known limita
 
 ```text
 AD-IOE/
-├── assets/                  # logo and app mark (SVG)
+├── assets/                  # Theme-aware SVG logos & app mark
 ├── cmd/                     # 14 thin adioe-* entry points
 ├── internal/
 │   ├── adapters/            # Manticore/winacl boundary; read/write split
-│   ├── cli/                 # shared flags, exit codes, redaction, output
+│   ├── cli/                 # Shared flags, exit codes, redaction, output
 │   ├── core/                # model, policy, rules, workspace, report, vault
 │   ├── packs/               # investigate / operate / emulate / utility
-│   └── testutil/            # boundary and fixture helpers
-├── docs/                    # architecture, security, user guide, cookbook
-├── examples/                # example decoy configuration
-├── scenario-lib/            # built-in YAML scenarios
-├── scripts/                 # reproducible release packaging
-├── third_party/manticore/   # read-only vendored dependency
+│   └── testutil/            # Boundary & fixture helpers
+├── docs/                    # Architecture, security, user guide, cookbook
+├── examples/                # Example decoy configuration
+├── scenario-lib/            # Built-in YAML scenarios
+├── scripts/                 # Reproducible release packaging
+├── third_party/manticore/   # Read-only vendored dependency
 ├── .github/workflows/       # CI and release workflows
-├── .gitignore
-├── LICENSE
-├── README.md
-├── go.mod / go.sum
-└── THIRD_PARTY_NOTICES.md
+├── LICENSE                  # MIT
+├── THIRD_PARTY_NOTICES.md
+└── go.mod / go.sum
 ```
 
 ---
 
 ## Validation status
 
-Verified locally on 2026-12-20:
+**Verified locally (v1.0 + Phase 1 hardening):**
 
-- `go build ./...`, `go build ./cmd/...`, `go vet ./...`
+- `go build ./...`, `go build ./cmd/...`, `go vet ./...` (`CGO_ENABLED=0`)
 - `go test -count=1 ./...` and `go test -shuffle=on -count=1 ./...`
-- Race tests for core workspace/policy/CLI packages
-- Cross-builds for Linux/amd64, Darwin/arm64 and Windows/arm64
-- Release packaging for six targets, with SBOM and checksum verification
+- Race tests for core workspace, policy, and CLI packages
+- Cross-builds for Linux/amd64, Darwin/arm64, and Windows/arm64
+- Release packaging for six targets with SPDX 2.3 SBOM and checksum verification
+- Phase 1 hardening completed: scenario cleanup/confirm safety, plain-TCP LDAP NTLM sealing, DPAPI HMAC-first order, `ICertPassage` attribute validation, atomic `0600`/`0700` file helpers, Manticore `TargetedKerberoast`, SPDX/zip reproducibility, listener pre-bind & relay state cleanup, CSV/MD/HTML escaping & provenance, capture resource limits (128 MiB global cap), and pinned endpoints across operate/emulate/investigate callers
 
-Not yet verified:
+**Pending environment validation:**
 
 - Live AD/KDC/CA/SMB interoperability and relay target flows in an authorized lab
 - Signed release artifacts
-- Real-world performance against very large NTDS databases and captures
-
-See [`docs/SECURITY.md`](docs/SECURITY.md) for the threat model, known limitations, and post-1.0 backlog.
+- Real-world performance on very large NTDS databases and captures
 
 ---
 
-## Platform support
+## Authorized use & license
 
-AD-IOE targets Windows, Linux and macOS on amd64 and arm64 with `CGO_ENABLED=0`. Windows-specific evidence workflows are first-class; POSIX permission guarantees are best-effort on Windows, where NTFS ACLs should be applied to sensitive workspaces.
+AD-IOE is intended strictly for authorized security testing, incident response, labs, and engagements with explicit written authorization. Operate and emulate capabilities are mutating or destructive; you are responsible for scope, authorization, and impact. **IBM i / AS/400 is explicitly out of scope.**
 
----
-
-## Authorized use
-
-AD-IOE is intended only for authorized security testing, incident response, labs and engagements with explicit written authorization. Operate and emulate capabilities are mutating or destructive; you are responsible for scope, authorization, and the consequences of running them. Never use these tools against systems you do not own or have permission to test.
-
-IBM i / AS/400 is explicitly out of scope.
-
----
-
-## Acknowledgements
-
-Built on [Manticore](https://github.com/TheManticoreProject/Manticore) (MIT) and [winacl](https://github.com/TheManticoreProject/winacl). Manticore is vendored read-only; see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
-
-<p align="center"><sub>AD-IOE · AD | Investigate · Operate · Emulate</sub></p>
+Released under the [MIT License](LICENSE). Built on [Manticore](https://github.com/TheManticoreProject/Manticore) (MIT) and [winacl](https://github.com/TheManticoreProject/winacl) — see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).

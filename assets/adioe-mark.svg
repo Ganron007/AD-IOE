@@ -1,56 +1,52 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="AD-IOE app icon">
   <defs>
     <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#0b1220"/>
+      <stop offset="0%" stop-color="#0d1117"/>
       <stop offset="100%" stop-color="#111827"/>
     </linearGradient>
     <radialGradient id="glow" cx="50%" cy="38%" r="62%">
-      <stop offset="0%" stop-color="#0e7490" stop-opacity="0.32"/>
+      <stop offset="0%" stop-color="#0e7490" stop-opacity="0.28"/>
       <stop offset="100%" stop-color="#0e7490" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="shieldGrad" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#0e7490"/>
-      <stop offset="52%" stop-color="#1e40af"/>
-      <stop offset="100%" stop-color="#0f172a"/>
+    <linearGradient id="invGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#22d3ee"/>
+      <stop offset="100%" stop-color="#0e7490"/>
     </linearGradient>
-    <linearGradient id="invGrad" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#0891b2"/>
-      <stop offset="100%" stop-color="#164e63"/>
+    <linearGradient id="opGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fbbf24"/>
+      <stop offset="100%" stop-color="#d97706"/>
     </linearGradient>
-    <linearGradient id="opGrad" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#d97706"/>
-      <stop offset="100%" stop-color="#78350f"/>
-    </linearGradient>
-    <linearGradient id="emuGrad" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#7c3aed"/>
-      <stop offset="100%" stop-color="#3b0764"/>
+    <linearGradient id="emuGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#c084fc"/>
+      <stop offset="100%" stop-color="#7c3aed"/>
     </linearGradient>
   </defs>
 
   <rect x="8" y="8" width="240" height="240" rx="52" fill="url(#bgGrad)"/>
   <rect x="8" y="8" width="240" height="240" rx="52" fill="url(#glow)"/>
-  <rect x="9" y="9" width="238" height="238" rx="51" fill="none" stroke="#1f2937" stroke-width="2"/>
+  <rect x="9" y="9" width="238" height="238" rx="51" fill="none" stroke="#1e293b" stroke-width="2"/>
 
-  <g transform="translate(73,46)">
-    <path d="M55 0 L110 18 V62 C110 100 86 128 55 145 C24 128 0 100 0 62 V18 Z"
-          fill="url(#shieldGrad)" stroke="#020617" stroke-width="2"/>
+  <!-- Geometric AD Graph Hex Mark -->
+  <g transform="translate(33,33) scale(1.9)">
+    <polygon points="50,4 90,27 90,73 50,96 10,73 10,27"
+             fill="none" stroke="#334155" stroke-width="1.8" stroke-linejoin="round"/>
+    <polygon points="50,11 81,29 50,47 19,29" fill="url(#opGrad)"/>
+    <polygon points="15,35 46,53 46,89 15,71" fill="url(#invGrad)"/>
+    <polygon points="85,35 54,53 54,89 85,71" fill="url(#emuGrad)"/>
 
-    <path d="M55 21 L64 30 L55 39 L46 30 Z" fill="#e2e8f0" stroke="#082f49" stroke-width="1.4"/>
-    <circle cx="55" cy="30" r="2.4" fill="#38bdf8"/>
-    <path d="M55 39 V49 M55 49 H28 M55 49 H82 M55 49 V55"
-          fill="none" stroke="#e2e8f0" stroke-width="2.2" stroke-linecap="round" opacity="0.85"/>
+    <line x1="50" y1="50" x2="50" y2="29" stroke="#0d1117" stroke-width="4.5" stroke-linecap="round"/>
+    <line x1="50" y1="50" x2="31" y2="61" stroke="#0d1117" stroke-width="4.5" stroke-linecap="round"/>
+    <line x1="50" y1="50" x2="69" y2="61" stroke="#0d1117" stroke-width="4.5" stroke-linecap="round"/>
+    <line x1="50" y1="50" x2="50" y2="29" stroke="#f8fafc" stroke-width="2" stroke-linecap="round"/>
+    <line x1="50" y1="50" x2="31" y2="61" stroke="#f8fafc" stroke-width="2" stroke-linecap="round"/>
+    <line x1="50" y1="50" x2="69" y2="61" stroke="#f8fafc" stroke-width="2" stroke-linecap="round"/>
 
-    <rect x="18" y="55" width="20" height="62" rx="7" fill="url(#invGrad)" stroke="#cbd5e1" stroke-width="1.2"/>
-    <circle cx="27" cy="74" r="5.2" fill="none" stroke="#f8fafc" stroke-width="2"/>
-    <path d="M31 78 L36 83" stroke="#f8fafc" stroke-width="2.2" stroke-linecap="round"/>
+    <circle cx="50" cy="29" r="4.5" fill="#f8fafc" stroke="#0d1117" stroke-width="2"/>
+    <circle cx="31" cy="61" r="4.5" fill="#f8fafc" stroke="#0d1117" stroke-width="2"/>
+    <circle cx="69" cy="61" r="4.5" fill="#f8fafc" stroke="#0d1117" stroke-width="2"/>
 
-    <rect x="45" y="55" width="20" height="72" rx="7" fill="url(#opGrad)" stroke="#cbd5e1" stroke-width="1.2"/>
-    <path d="M55 68 L48.5 81 H53.5 L52 92 L61.5 77 H56.5 Z" fill="#f8fafc"/>
-
-    <rect x="72" y="55" width="20" height="62" rx="7" fill="url(#emuGrad)" stroke="#cbd5e1" stroke-width="1.2"/>
-    <path d="M77 78 Q82 71 87 78 Q82 85 77 78 Z" fill="#f8fafc"/>
-    <circle cx="82" cy="78" r="2.3" fill="#1e1b4b"/>
-
-    <path d="M14 126 H96" stroke="#e2e8f0" stroke-width="2.4" stroke-linecap="round" opacity="0.7"/>
+    <circle cx="50" cy="50" r="8" fill="#0d1117"/>
+    <circle cx="50" cy="50" r="5" fill="#f8fafc"/>
+    <circle cx="50" cy="50" r="2.2" fill="#0d1117"/>
   </g>
 </svg>
