@@ -5,8 +5,7 @@
     <img src="assets/adioe-logo-light.svg" alt="AD-IOE — Investigate, Operate, Emulate" width="520">
   </picture>
 
-  <p><strong>Active Directory security across the full engagement lifecycle.</strong><br>
-  Fourteen pure-Go binaries. One workspace. One policy engine.</p>
+  <p><strong>Active Directory security across the full engagement lifecycle.</strong></p>
 
   <p>
     <img src="https://img.shields.io/badge/status-pre--release-orange.svg" alt="Status: pre-release">
@@ -25,7 +24,9 @@
 
 ## Why AD-IOE
 
-Most Active Directory tools are isolated scripts, single-purpose attack utilities, or reporting layers with no shared evidence model. **AD-IOE** connects the whole lifecycle around one local workspace (`<name>.adioe/`), one normalized environment model, and a fail-closed policy gate:
+**AD-IOE** stands for **Active Directory — Investigate | Operate | Emulate**: a single suite that connects offline evidence analysis, policy-gated operations, and adversary emulation around one local workspace (`<name>.adioe/`), one normalized environment model, and one fail-closed policy gate.
+
+Most Active Directory tools are isolated scripts, single-purpose attack utilities, or reporting layers with no shared evidence model. AD-IOE brings all three pillars together:
 
 <table>
   <tr>

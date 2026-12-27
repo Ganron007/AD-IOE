@@ -1,7 +1,7 @@
 # AD-IOE User Guide
 
 **Product:** AD-IOE (`ADIOE` — AD Investigate · Operate · Emulate)  
-**Updated:** 2026-12-26  
+**Updated:** 2026-12-28  
 **Status:** pre-release; live AD/KDC/CA/SMB validation still requires an authorized lab.
 
 This guide describes installation, workspace setup, safety rules, target authorization, all 14
@@ -97,12 +97,14 @@ Live authorization is centralized in `internal/core/policy`:
 5. **Pinning** — approved endpoints carry a pinned `Addr`; wired callers must dial that address.
 
 **Pinned paths:** all `netenum` SMB/RPC reads, all `winops` host commands (including coercion
-callback validation), relay/poison/decoy listener endpoints, and `adsnap` plain LDAP/Kerberos LDAP.
+callback validation), `adops`, `kerbops`, `adcsops`, relay/poison/decoy listener endpoints, and
+`adsnap` plain LDAP/Kerberos LDAP (preserving the logical hostname for Kerberos SPN and NTLM
+TargetName).
 
-**Validated but not yet pinned:** verified LDAPS/StartTLS and remaining `adops`/`kerberos`/`adcsops`
-adapters resolve and validate addresses but still dial by hostname because the vendored LDAP/TLS
-client derives TLS `ServerName` from the dial host. Redirect/referral revalidation also remains
-backlog.
+**Validated but not yet pinned:** verified LDAPS/StartTLS resolves and validates addresses at
+authorization time but still dials by logical hostname because the vendored LDAP/TLS client derives
+TLS `ServerName` from the dial host (documented DNS-rebinding residual pending upstream Manticore
+support). Redirect/referral revalidation also remains backlog.
 
 Packs may not call `net.Dial*` or `net.Listen*` directly; a boundary test enforces this.
 
@@ -114,9 +116,6 @@ no target I/O**. Live execution reauthorizes, resolves and pins endpoints.
 ---
 
 ## 4. Tool reference
-
-For the full end-user guide (installation, workspace/authorization, target guard, audit behavior,
-and known limits) see [`USER-GUIDE.md`](USER-GUIDE.md).
 
 ### Investigate
 
@@ -142,8 +141,8 @@ and known limits) see [`USER-GUIDE.md`](USER-GUIDE.md).
 
 | Binary | Main commands | Notes |
 |---|---|---|
-| `adioe-decoy` | `serve --config`, `config validate` | Validates all enabled listener and spoof endpoints |
-| `adioe-scenarios` | `list`, `run`, `report` | Cleanup runs only for executed steps; nested cleanup supported |
+| `adioe-decoy` | `serve --config`, `config validate` | Validates all enabled listener and spoof endpoints; SMB2 shares default to read-only |
+| `adioe-scenarios` | `list`, `run`, `report` | Cleanup runs only for executed steps; destructive YAML steps (`confirm: true`) require flag-only CLI `--confirm`; reserved keys are rejected |
 
 ### Utilities
 
@@ -161,7 +160,10 @@ and known limits) see [`USER-GUIDE.md`](USER-GUIDE.md).
 - Audit arguments are redacted for password/passphrase/secret/token/credential/hash/stub families,
   `*-key`, bootkey, masterkey, backup-key, cpassword, command and registry data.
 - Findings and reports use metadata/fingerprints; KeyCredentialLink private material is rejected.
-- Explicit secret exports are 0600; workspace directories 0700 on POSIX; Windows requires NTFS ACLs.
+- Plain-TCP non-anonymous NTLM LDAP binds enable `SetNTLMSealing()`; plain-TCP Kerberos binds use
+  Manticore's default SASL sealing.
+- Explicit secret exports and sensitive outputs use shared atomic `0600` helpers (`0700` dirs) on
+  POSIX; Windows requires NTFS ACLs.
 - The vault package (Argon2id + AES-256-GCM) is implemented and tested but `--save-secrets` is not yet
   wired through every CLI.
 

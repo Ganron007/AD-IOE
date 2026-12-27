@@ -74,8 +74,10 @@ adioe-netenum rpc catalog svcctl
 
 > **Target guard:** live calls resolve all A/AAAA records, apply exclusions to every resolved address,
 > enforce `--port` when the workspace scope lists ports, and pin dial endpoints for `netenum`, all
-> `winops` host commands, relay/poison/decoy listeners, and `adsnap` plain/Kerberos LDAP. Dry-run is a
-> lexical preview with no DNS or target I/O. See [`USER-GUIDE.md`](USER-GUIDE.md) §3.
+> `winops` host commands, `adops`, `kerbops`, `adcsops`, relay/poison/decoy listeners, and `adsnap`
+> plain/Kerberos LDAP. Verified LDAPS/StartTLS validates resolved addresses at authorization time
+> but dials the logical hostname (documented residual). Dry-run is a lexical preview with no DNS or
+> target I/O. See [`USER-GUIDE.md`](USER-GUIDE.md) §3.
 
 ```powershell
 # Engagement workspace (authorized_by, reference, valid_from and valid_until are all required)
@@ -148,7 +150,7 @@ adioe-relayops relay -w .\eng.adioe --authorized --confirm --listen 10.0.0.5:445
 # Scenario library and execution
 adioe-scenarios list --json
 adioe-scenarios run .\scenario-lib\kerberoast.yaml -w .\eng.adioe --authorized --dry-run
-adioe-scenarios run .\scenario-lib\service-exec.yaml -w .\eng.adioe --authorized
+adioe-scenarios run .\scenario-lib\service-exec.yaml -w .\eng.adioe --authorized --confirm
 adioe-scenarios report -w .\eng.adioe --json
 ```
 
