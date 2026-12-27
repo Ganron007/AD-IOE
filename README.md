@@ -9,14 +9,6 @@
 </p>
 
 <p align="center">
-  <strong>Active Directory Security Platform</strong>
-</p>
-
-<p align="center">
-  <sub><strong>AD</strong> | Investigate · Operate · Emulate</sub>
-</p>
-
-<p align="center">
   <img src="https://img.shields.io/badge/status-pre--release-orange.svg" alt="Status: pre-release">
   <img src="https://img.shields.io/badge/Go-1.25-00ADD8.svg?logo=go&amp;logoColor=white" alt="Go 1.25">
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg" alt="Platforms: Windows, Linux, macOS">
