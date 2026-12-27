@@ -1,7 +1,11 @@
 # AD-IOE
 
 <p align="center">
-  <img src="assets/adioe-logo.svg" alt="AD-IOE logo" width="620">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/adioe-logo.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/adioe-logo-light.svg">
+    <img src="assets/adioe-logo-light.svg" alt="AD-IOE logo" width="620">
+  </picture>
 </p>
 
 <p align="center">

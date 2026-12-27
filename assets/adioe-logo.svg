@@ -1,13 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="620" height="180" viewBox="0 0 620 180" role="img" aria-label="AD-IOE logo">
   <defs>
-    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#0b1220"/>
-      <stop offset="100%" stop-color="#111827"/>
-    </linearGradient>
-    <radialGradient id="bgGlow" cx="14%" cy="46%" r="52%">
-      <stop offset="0%" stop-color="#0e7490" stop-opacity="0.30"/>
-      <stop offset="100%" stop-color="#0e7490" stop-opacity="0"/>
-    </radialGradient>
     <linearGradient id="shieldGrad" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#0e7490"/>
       <stop offset="52%" stop-color="#1e40af"/>
@@ -26,11 +18,6 @@
       <stop offset="100%" stop-color="#3b0764"/>
     </linearGradient>
   </defs>
-
-  <!-- Dark release panel -->
-  <rect x="0" y="0" width="620" height="180" rx="18" fill="url(#bgGrad)"/>
-  <rect x="0" y="0" width="620" height="180" rx="18" fill="url(#bgGlow)"/>
-  <rect x="0.75" y="0.75" width="618.5" height="178.5" rx="17.25" fill="none" stroke="#1f2937" stroke-width="1.5"/>
 
   <!-- Shield: the AD-IOE security boundary -->
   <g transform="translate(26,18)">
@@ -68,15 +55,15 @@
         font-size="54" font-weight="800" fill="#f8fafc" letter-spacing="0.5">AD<tspan fill="#38bdf8">-</tspan>IOE</text>
 
   <!-- Vertical separation between identity and description -->
-  <path d="M370 47 V133" stroke="#1f2937" stroke-width="1.5" stroke-linecap="round"/>
+  <path d="M370 47 V133" stroke="#334155" stroke-width="1.5" stroke-linecap="round"/>
 
   <!-- What platform this is -->
   <text x="392" y="62" font-family="Segoe UI, Helvetica, Arial, sans-serif"
-        font-size="10.5" font-weight="700" fill="#64748b" letter-spacing="2.1">ACTIVE DIRECTORY</text>
+        font-size="10.5" font-weight="700" fill="#94a3b8" letter-spacing="2.1">ACTIVE DIRECTORY</text>
   <text x="392" y="86" font-family="Segoe UI, Helvetica, Arial, sans-serif"
         font-size="19" font-weight="700" fill="#e2e8f0">Security Platform</text>
 
   <!-- What we do -->
   <text x="392" y="116" font-family="Segoe UI, Helvetica, Arial, sans-serif"
-        font-size="12" font-weight="600" fill="#94a3b8">AD | <tspan fill="#22d3ee">Investigate</tspan><tspan fill="#475569"> · </tspan><tspan fill="#fbbf24">Operate</tspan><tspan fill="#475569"> · </tspan><tspan fill="#c084fc">Emulate</tspan></text>
+        font-size="12" font-weight="600" fill="#94a3b8">AD | <tspan fill="#22d3ee">Investigate</tspan><tspan fill="#64748b"> · </tspan><tspan fill="#fbbf24">Operate</tspan><tspan fill="#64748b"> · </tspan><tspan fill="#c084fc">Emulate</tspan></text>
 </svg>
