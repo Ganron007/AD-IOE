@@ -1,0 +1,74 @@
+# ============================================================================
+# Local-only documentation and internal planning (kept on disk, excluded)
+# ============================================================================
+/AGENTS.md
+/CHANGELOG.md
+/HANDOFF.md
+/docs/internal/
+
+# ============================================================================
+# Local AD-IOE workspaces, collected evidence, and explicit secret exports
+# ============================================================================
+*.adioe/
+/vault.bin
+/evidence/
+/dumps/
+/exports/
+*.pcap
+*.pcapng
+# Registry/ESE/EVTX dumps at repo root only; nested vendored fixtures stay visible.
+/*.dit
+/*.hive
+/*.hiv
+/*.edb
+/*.LOG1
+/*.evtx
+
+# ============================================================================
+# Build and release outputs
+# ============================================================================
+/adioe-*
+*.exe
+*.test
+*.out
+/bin/
+/dist/
+/build/
+/out/
+/release/
+/logs/
+/*.log
+*.zip
+*.tar.gz
+/SBOM.spdx.json
+
+# ============================================================================
+# Local secrets, credentials, and generated keys
+# ============================================================================
+.env*
+*.pem
+*.key
+*.pfx
+*.p12
+*.ccache
+*.kirbi
+*.keytab
+
+# ============================================================================
+# Local IDE, OS, and agent tooling (root-anchored)
+# ============================================================================
+/.vscode/
+/.idea/
+/.claude/
+/.cursor/
+/.windsurf/
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# ============================================================================
+# Keep vendored upstream code and test fixtures visible despite per-user
+# global ignore rules (for example, a global .claude/ rule).
+# ============================================================================
+!/third_party/manticore/**
+!**/testdata/**

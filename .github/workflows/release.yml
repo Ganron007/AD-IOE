@@ -1,0 +1,35 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build bundles, SBOM and checksums
+        shell: pwsh
+        env:
+          ADIOE_SIGNING_TOOL: ${{ secrets.ADIOE_SIGNING_TOOL }}
+          ADIOE_SIGNING_ARGS: ${{ secrets.ADIOE_SIGNING_ARGS }}
+        run: |
+          $signArgs = @()
+          if ($env:ADIOE_SIGNING_ARGS) { $signArgs = $env:ADIOE_SIGNING_ARGS -split '\|' }
+          ./scripts/build-release.ps1 -Version (($env:GITHUB_REF_NAME).TrimStart('v')) -OutDir dist -SigningTool $env:ADIOE_SIGNING_TOOL -SigningArguments $signArgs
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ADIOE-release-${{ github.ref_name }}
+          path: dist/*
+          if-no-files-found: error

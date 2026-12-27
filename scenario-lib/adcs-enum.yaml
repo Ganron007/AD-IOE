@@ -1,0 +1,10 @@
+name: adcs-enum-lab
+description: Enumerate ADCS templates and posture in a lab domain.
+steps:
+  - name: enum-adcs
+    capability: adcsops.enum
+    args:
+      dc: DC01.lab.local
+      user: alice
+      password: ReplaceMe
+      domain: lab.local

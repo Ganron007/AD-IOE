@@ -1,0 +1,31 @@
+name: service-exec-lab
+description: Create and start a benign remote service on a lab host.
+steps:
+  - name: create-service
+    capability: winops.service.create
+    args:
+      target: WIN01.lab.local
+      user: administrator
+      password: ReplaceMe
+      domain: lab.local
+      name: AdioeLab
+      binpath: cmd.exe /c whoami
+  - name: execute-service
+    capability: winops.exec.scmr
+    args:
+      target: WIN01.lab.local
+      user: administrator
+      password: ReplaceMe
+      domain: lab.local
+      name: AdioeLab
+      command: cmd.exe /c whoami
+    cleanup:
+      - name: delete-service
+        capability: winops.service.delete
+        confirm: true
+        args:
+          target: WIN01.lab.local
+          user: administrator
+          password: ReplaceMe
+          domain: lab.local
+          name: AdioeLab

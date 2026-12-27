@@ -1,0 +1,255 @@
+package policy
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"testing"
+	"time"
+
+	"github.com/Ganron007/AD-IOE/internal/core/workspace"
+)
+
+type recordingResolver struct {
+	ips   map[string][]string
+	err   error
+	calls []string
+}
+
+func (r *recordingResolver) LookupIPAddr(_ context.Context, host string) ([]net.IPAddr, error) {
+	r.calls = append(r.calls, host)
+	if r.err != nil {
+		return nil, r.err
+	}
+	raw, ok := r.ips[host]
+	if !ok {
+		return nil, fmt.Errorf("no fake record for %s", host)
+	}
+	out := make([]net.IPAddr, 0, len(raw))
+	for _, s := range raw {
+		out = append(out, net.IPAddr{IP: net.ParseIP(s)})
+	}
+	return out, nil
+}
+
+func testAuthWS(scope workspace.Scope) *workspace.Workspace {
+	from := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	until := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
+	return &workspace.Workspace{
+		Kind:          workspace.KindEngagement,
+		Profile:       string(ProfileOperate),
+		Scope:         scope,
+		Authorization: &workspace.Authorization{AuthorizedBy: "CISO", Reference: "ENG-PIN", ValidFrom: &from, ValidUntil: &until},
+	}
+}
+
+func TestAuthorizeResolvesAndPins(t *testing.T) {
+	res := &recordingResolver{ips: map[string][]string{"dc01.lab.local": {"10.0.0.5", "fd00::5"}}}
+	g := &Gate{Resolver: res}
+	ws := testAuthWS(workspace.Scope{Hosts: []string{"dc01.lab.local"}})
+	req := Request{
+		Capability: writeCap(), Workspace: ws, Authorized: true,
+		Endpoints: []Endpoint{{Host: "dc01.lab.local", Port: 445}},
+		Now:       time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC),
+	}
+	decision, err := g.Authorize(req)
+	if err != nil {
+		t.Fatalf("Authorize: %v", err)
+	}
+	if len(decision.Endpoints) != 2 {
+		t.Fatalf("approved endpoints = %+v, want 2 resolved addresses", decision.Endpoints)
+	}
+	if got := decision.Endpoints[0].DialHost(); got != "10.0.0.5" {
+		t.Fatalf("first pinned host = %q", got)
+	}
+	if got := decision.Endpoints[0].DialAddress(); got != "10.0.0.5:445" {
+		t.Fatalf("first dial address = %q", got)
+	}
+	if got := decision.Endpoints[1].DialAddress(); got != "[fd00::5]:445" {
+		t.Fatalf("IPv6 dial address = %q", got)
+	}
+	if len(res.calls) != 1 || res.calls[0] != "dc01.lab.local" {
+		t.Fatalf("resolver calls = %v", res.calls)
+	}
+}
+
+func TestAuthorizeDeniesExcludedResolvedIP(t *testing.T) {
+	res := &recordingResolver{ips: map[string][]string{"dc01.lab.local": {"10.0.0.5", "10.0.0.99"}}}
+	g := &Gate{Resolver: res}
+	ws := testAuthWS(workspace.Scope{
+		Hosts:        []string{"dc01.lab.local"},
+		ExcludeHosts: []string{"10.0.0.99"},
+	})
+	req := Request{
+		Capability: writeCap(), Workspace: ws, Authorized: true,
+		Endpoints: []Endpoint{{Host: "dc01.lab.local", Port: 445}},
+		Now:       time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC),
+	}
+	if _, err := g.Authorize(req); err == nil || !IsDenial(err) {
+		t.Fatalf("DNS answer containing excluded IP must be denied, got %v", err)
+	}
+}
+
+func TestAuthorizeCIDRScopeRequiresEveryResolvedAddress(t *testing.T) {
+	ws := testAuthWS(workspace.Scope{Hosts: []string{"10.0.0.0/24"}})
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	for name, test := range map[string]struct {
+		ips     []string
+		allowed bool
+	}{
+		"inside CIDR":   {[]string{"10.0.0.5"}, true},
+		"outside CIDR":  {[]string{"10.0.1.5"}, false},
+		"mixed answers": {[]string{"10.0.0.5", "10.0.1.5"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := &Gate{Resolver: &recordingResolver{ips: map[string][]string{"dc01.lab.local": test.ips}}}
+			_, err := g.Authorize(Request{
+				Capability: writeCap(), Workspace: ws, Authorized: true,
+				Endpoints: []Endpoint{{Host: "dc01.lab.local", Port: 445}}, Now: now,
+			})
+			if test.allowed && err != nil {
+				t.Fatalf("expected allowed, got %v", err)
+			}
+			if !test.allowed && (err == nil || !IsDenial(err)) {
+				t.Fatalf("expected denial, got %v", err)
+			}
+		})
+	}
+}
+
+func TestAuthorizePortRestrictions(t *testing.T) {
+	ws := testAuthWS(workspace.Scope{Hosts: []string{"10.0.0.0/24"}, Ports: []string{"445", "135"}})
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	g := &Gate{Resolver: &recordingResolver{ips: map[string][]string{"dc01.lab.local": {"10.0.0.5"}}}}
+	base := Request{Capability: writeCap(), Workspace: ws, Authorized: true, Now: now}
+
+	req := base
+	req.Endpoints = []Endpoint{{Host: "10.0.0.5", Port: 445}}
+	if _, err := g.Authorize(req); err != nil {
+		t.Fatalf("allowed port denied: %v", err)
+	}
+	for name, ep := range map[string]Endpoint{
+		"disallowed port": {Host: "10.0.0.5", Port: 389},
+		"missing port":    {Host: "10.0.0.5"},
+		"zero port":       {Host: "10.0.0.5", Port: 0},
+	} {
+		req.Endpoints = []Endpoint{ep}
+		if _, err := g.Authorize(req); err == nil || !IsDenial(err) {
+			t.Errorf("%s: expected denial, got %v", name, err)
+		}
+	}
+	req.Endpoints = nil
+	req.Targets = []string{"10.0.0.5"}
+	if _, err := g.Authorize(req); err == nil || !IsDenial(err) {
+		t.Fatalf("legacy target without port must be denied when ports are restricted")
+	}
+}
+
+func TestAuthorizeDeniesResolutionFailure(t *testing.T) {
+	g := &Gate{Resolver: &recordingResolver{err: errors.New("dns down")}}
+	ws := testAuthWS(workspace.Scope{Hosts: []string{"dc01.lab.local"}})
+	_, err := g.Authorize(Request{
+		Capability: writeCap(), Workspace: ws, Authorized: true,
+		Endpoints: []Endpoint{{Host: "dc01.lab.local", Port: 445}},
+		Now:       time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC),
+	})
+	if err == nil || !IsDenial(err) {
+		t.Fatalf("resolution failure must be a policy denial, got %v", err)
+	}
+}
+
+func TestPreviewIsLexicalAndDoesNotResolve(t *testing.T) {
+	res := &recordingResolver{ips: map[string][]string{"dc01.lab.local": {"10.0.0.5"}}}
+	g := &Gate{Resolver: res}
+	ws := testAuthWS(workspace.Scope{Hosts: []string{"dc01.lab.local"}})
+	base := Request{
+		Capability: writeCap(), Workspace: ws, Authorized: true,
+		Endpoints: []Endpoint{{Host: "dc01.lab.local", Port: 445}},
+		Now:       time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC),
+	}
+	decision, err := g.Preview(base)
+	if err != nil {
+		t.Fatalf("Preview: %v", err)
+	}
+	if len(res.calls) != 0 {
+		t.Fatalf("Preview performed DNS lookups: %v", res.calls)
+	}
+	pinned, ok := decision.First()
+	if !ok || pinned.Addr.IsValid() || pinned.DialHost() != "dc01.lab.local" {
+		t.Fatalf("preview endpoint = %+v", pinned)
+	}
+	base.Endpoints = []Endpoint{{Host: "outside.example", Port: 445}}
+	if _, err := g.Preview(base); err == nil || !IsDenial(err) {
+		t.Fatalf("out-of-scope preview must be denied, got %v", err)
+	}
+	if len(res.calls) != 0 {
+		t.Fatalf("out-of-scope preview performed DNS lookups: %v", res.calls)
+	}
+	cidrWS := testAuthWS(workspace.Scope{Hosts: []string{"10.0.0.0/24"}})
+	base.Workspace = cidrWS
+	base.Endpoints = []Endpoint{{Host: "dc01.lab.local", Port: 445}}
+	if _, err := g.Preview(base); err != nil {
+		t.Fatalf("preview should provisionally allow a hostname when an IP/CIDR scope exists: %v", err)
+	}
+	if len(res.calls) != 0 {
+		t.Fatalf("CIDR preview performed DNS lookups: %v", res.calls)
+	}
+}
+
+func TestAuthorizeLiteralIPv6Pinned(t *testing.T) {
+	g := &Gate{Resolver: &recordingResolver{}}
+	ws := testAuthWS(workspace.Scope{Hosts: []string{"::1"}})
+	decision, err := g.Authorize(Request{
+		Capability: writeCap(), Workspace: ws, Authorized: true,
+		Endpoints: []Endpoint{{Host: "::1", Port: 445}},
+		Now:       time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC),
+	})
+	if err != nil {
+		t.Fatalf("Authorize IPv6: %v", err)
+	}
+	pinned, ok := decision.First()
+	if !ok || pinned.DialAddress() != "[::1]:445" {
+		t.Fatalf("pinned IPv6 = %+v", pinned)
+	}
+}
+
+func TestLabLoopbackUsesResolvedAddresses(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	labWS := func() *workspace.Workspace {
+		return &workspace.Workspace{Kind: workspace.KindCase, Profile: string(ProfileLab)}
+	}
+	res := &recordingResolver{ips: map[string][]string{"fixture.lab.test": {"127.0.0.1"}}}
+	g := &Gate{Resolver: res}
+	decision, err := g.Authorize(Request{
+		Capability: writeCap(), Workspace: labWS(), Authorized: true,
+		Endpoints: []Endpoint{{Host: "fixture.lab.test", Port: 445}}, Now: now,
+	})
+	if err != nil {
+		t.Fatalf("loopback lab name should be allowed without engagement: %v", err)
+	}
+	if pinned, _ := decision.First(); pinned.DialHost() != "127.0.0.1" {
+		t.Fatalf("lab pinned address = %+v", decision.Endpoints)
+	}
+
+	res.ips["fixture.lab.test"] = []string{"10.0.0.5"}
+	if _, err := (&Gate{Resolver: res}).Authorize(Request{
+		Capability: writeCap(), Workspace: labWS(), Authorized: true,
+		Endpoints: []Endpoint{{Host: "fixture.lab.test", Port: 445}}, Now: now,
+	}); err == nil || !IsDenial(err) {
+		t.Fatalf("non-loopback target without scope must be denied, got %v", err)
+	}
+}
+
+func TestAuthorizationRequiresBoundedReference(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	scope := workspace.Scope{Hosts: []string{"127.0.0.1"}}
+	valid := testAuthWS(scope)
+	valid.Authorization = &workspace.Authorization{AuthorizedBy: "CISO", Reference: "ENG-PIN"}
+	if _, err := (&Gate{}).Authorize(Request{
+		Capability: writeCap(), Workspace: valid, Authorized: true,
+		Endpoints: []Endpoint{{Host: "127.0.0.1", Port: 445}}, Now: now,
+	}); err == nil || !IsDenial(err) {
+		t.Fatalf("unbounded authorization must be denied, got %v", err)
+	}
+}

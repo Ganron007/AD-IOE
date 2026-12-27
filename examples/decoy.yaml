@@ -1,0 +1,26 @@
+server_name: DECOY01
+domain_name: LAB
+output: decoy-events.jsonl
+smb:
+  enabled: true
+  addr: 0.0.0.0:445
+  shares:
+    Public:
+      readme.txt: "This is a decoy share. Do not store real data here."
+    Backups:
+      secrets.txt: "decoy"
+llmnr:
+  enabled: true
+  spoof_ip: 10.0.0.5
+  names: []
+nbns:
+  enabled: false
+  addr: 0.0.0.0:137
+  spoof_ip: 10.0.0.5
+  names: []
+rpc_services:
+  - uuid: 12345678-1234-abcd-ef00-0123456789ab
+    major: 1
+    minor: 0
+    pipe: \decoyrpc
+    response_hex: "00000000"
