@@ -38,7 +38,10 @@ func TestRelayOpsDryRunAndUsage(t *testing.T) {
 		{"listen", "--listen", "127.0.0.1:0"},
 		{"relay", "--confirm", "--listen", "127.0.0.1:0", "--target", "127.0.0.1", "--action", "shares"},
 		{"relay", "--confirm", "--listen", "127.0.0.1:0", "--target", "127.0.0.1", "--action", "exec", "--command", "whoami"},
+		{"relay", "--confirm", "--no-dedup", "--service-name", "CustomSvc", "--listen", "127.0.0.1:0", "--target", "127.0.0.1", "--action", "exec", "--command", "whoami"},
+		{"relay", "--confirm", "--export-hashes", "--listen", "127.0.0.1:0", "--target", "127.0.0.1", "--action", "shares"},
 		{"relay", "--confirm", "--transport", "rpc", "--listen", "127.0.0.1:0", "--target", "127.0.0.1", "--uuid", "12345678-1234-abcd-ef00-0123456789ab", "--opnum", "1", "--stub", "00"},
+		{"listen", "--listen", "127.0.0.1:0", "--export-hashes"},
 	}
 	for _, args := range cases {
 		full := append(append([]string(nil), args...), base...)
@@ -54,6 +57,7 @@ func TestRelayOpsDryRunAndUsage(t *testing.T) {
 		{"poison", "--llmnr-addr", "127.0.0.1", "--llmnr-ip", "127.0.0.1"},
 		{"poison", "--llmnr-ip", "127.0.0.1", "--name", "printer"},
 		{"listen"}, {"relay"}, {"relay", "--listen", "127.0.0.1:0", "--target", "bad"},
+		{"relay", "--confirm", "--hashcat-output", "x.txt", "--listen", "127.0.0.1:0", "--target", "127.0.0.1", "--action", "shares"},
 	} {
 		if code, _, _ := run(t, args...); code != cli.ExitUsage {
 			t.Errorf("%v exit=%d want 2", args, code)

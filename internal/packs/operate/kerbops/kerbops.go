@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -24,6 +25,11 @@ import (
 
 // Run executes the adioe-kerbops CLI.
 func Run(args []string, stdout, stderr io.Writer) int {
+	rest, ok := cli.PrepareGlobalArgs(args, stderr)
+	if !ok {
+		return cli.ExitUsage
+	}
+	args = rest
 	if len(args) == 0 {
 		usage(stderr)
 		return cli.ExitUsage
@@ -261,7 +267,11 @@ func runGetTGT(args []string, stdout, stderr io.Writer) int {
 			return "", nil, err
 		}
 		if out != "" {
-			return msg, []string{out}, nil
+			vaultArtifacts, verr := saveKerbopsSecretFile(w, "kerbops/gettgt", out, stderr)
+			if verr != nil {
+				return "", nil, verr
+			}
+			return msg, append([]string{out}, vaultArtifacts...), nil
 		}
 		return msg, nil, nil
 	})
@@ -298,7 +308,11 @@ func runGetST(args []string, stdout, stderr io.Writer) int {
 			return "", nil, err
 		}
 		if out != "" {
-			return msg, []string{out}, nil
+			vaultArtifacts, verr := saveKerbopsSecretFile(w, "kerbops/getst", out, stderr)
+			if verr != nil {
+				return "", nil, verr
+			}
+			return msg, append([]string{out}, vaultArtifacts...), nil
 		}
 		return msg, nil, nil
 	})
@@ -384,7 +398,11 @@ func runS4U2Self(args []string, stdout, stderr io.Writer) int {
 				return "", nil, err
 			}
 		}
-		return msg, nil, nil
+		vaultArtifacts, verr := saveKerbopsSecret(w, "kerbops/s4u2self", raw, stderr)
+		if verr != nil {
+			return "", nil, verr
+		}
+		return msg, vaultArtifacts, nil
 	})
 }
 
@@ -417,7 +435,11 @@ func runS4U2Proxy(args []string, stdout, stderr io.Writer) int {
 				return "", nil, err
 			}
 		}
-		return msg, nil, nil
+		vaultArtifacts, verr := saveKerbopsSecret(w, "kerbops/s4u2proxy", raw, stderr)
+		if verr != nil {
+			return "", nil, verr
+		}
+		return msg, vaultArtifacts, nil
 	})
 }
 
@@ -532,7 +554,11 @@ func runForge(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			return "", nil, err
 		}
-		return msg, []string{c.out}, nil
+		vaultArtifacts, verr := saveKerbopsSecretFile(w, "kerbops/forge."+kind, c.out, stderr)
+		if verr != nil {
+			return "", nil, verr
+		}
+		return msg, append([]string{c.out}, vaultArtifacts...), nil
 	})
 }
 
@@ -558,6 +584,33 @@ func writeKirbiRaw(path string, ticketRaw []byte) error {
 	// S4U2Self raw ticket is a Ticket (APPLICATION[1]); store it as-is for
 	// tooling that consumes a service ticket.
 	return fsutil.WriteFileAtomic0600(path, ticketRaw)
+}
+
+// saveKerbopsSecret saves secret bytes into the workspace vault when
+// --save-secrets is active.
+func saveKerbopsSecret(w *corews.Workspace, key string, data []byte, stderr io.Writer) ([]string, error) {
+	if !cli.ActiveGlobal().SaveSecrets {
+		return nil, nil
+	}
+	if w == nil {
+		return nil, fmt.Errorf("vault: workspace is required")
+	}
+	path, err := cli.SaveVaultSecrets(w, map[string][]byte{key: data}, stderr)
+	if err != nil {
+		return nil, fmt.Errorf("vault: %w", err)
+	}
+	return []string{path}, nil
+}
+
+func saveKerbopsSecretFile(w *corews.Workspace, key, path string, stderr io.Writer) ([]string, error) {
+	if !cli.ActiveGlobal().SaveSecrets || strings.TrimSpace(path) == "" {
+		return nil, nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("vault: read %s: %w", path, err)
+	}
+	return saveKerbopsSecret(w, key, raw, stderr)
 }
 
 func runASREPRoast(args []string, stdout, stderr io.Writer) int {
@@ -592,7 +645,11 @@ func runASREPRoast(args []string, stdout, stderr io.Writer) int {
 			return "", nil, err
 		}
 		fmt.Fprintln(stdout, hash)
-		return fmt.Sprintf("AS-REP roast completed for %s (hash printed to stdout)", user), nil, nil
+		vaultArtifacts, verr := saveKerbopsSecret(w, "kerbops/asreproast", []byte(hash+"\n"), stderr)
+		if verr != nil {
+			return "", nil, verr
+		}
+		return fmt.Sprintf("AS-REP roast completed for %s (hash printed to stdout)", user), vaultArtifacts, nil
 	})
 }
 
@@ -627,6 +684,10 @@ func runKerberoast(args []string, stdout, stderr io.Writer) int {
 			return "", nil, err
 		}
 		fmt.Fprintln(stdout, hash)
-		return fmt.Sprintf("Kerberoast completed for %s (hash printed to stdout)", spn), nil, nil
+		vaultArtifacts, verr := saveKerbopsSecret(w, "kerbops/kerberoast", []byte(hash+"\n"), stderr)
+		if verr != nil {
+			return "", nil, verr
+		}
+		return fmt.Sprintf("Kerberoast completed for %s (hash printed to stdout)", spn), vaultArtifacts, nil
 	})
 }

@@ -103,8 +103,8 @@ func (m Mutation) IsMutating() bool {
 // EvidenceRef points into a manifested artifact so a finding can be traced back
 // to the exact evidence it was derived from.
 type EvidenceRef struct {
-	ArtifactID string `json:"artifact_id"`
-	Locator    string `json:"locator"`
+	ArtifactID string `json:"artifact_id" yaml:"artifact_id"`
+	Locator    string `json:"locator" yaml:"locator"`
 }
 
 // Validate checks that the reference is usable.
@@ -149,8 +149,8 @@ func (e Entity) Validate() error {
 
 // EntityRef identifies an entity without carrying its payload.
 type EntityRef struct {
-	Type string `json:"type"`
-	Key  string `json:"key"`
+	Type string `json:"type" yaml:"type"`
+	Key  string `json:"key" yaml:"key"`
 }
 
 // Relation is a directed edge between two entities.
@@ -187,17 +187,17 @@ type SecretRef struct {
 
 // Finding is the output of a rule.
 type Finding struct {
-	RuleID          string         `json:"rule_id"`
-	Title           string         `json:"title"`
-	Severity        Severity       `json:"severity"`
-	Confidence      Confidence     `json:"confidence,omitempty"`
-	AttackTechnique string         `json:"attack_technique,omitempty"`
-	Entities        []EntityRef    `json:"entities,omitempty"`
-	EvidenceRefs    []EvidenceRef  `json:"evidence_refs"`
-	Details         map[string]any `json:"details,omitempty"`
-	Remediation     string         `json:"remediation,omitempty"`
-	SnapshotID      string         `json:"snapshot_id,omitempty"`
-	CreatedAt       time.Time      `json:"created_at,omitempty"`
+	RuleID          string         `json:"rule_id" yaml:"rule_id"`
+	Title           string         `json:"title" yaml:"title"`
+	Severity        Severity       `json:"severity" yaml:"severity"`
+	Confidence      Confidence     `json:"confidence,omitempty" yaml:"confidence,omitempty"`
+	AttackTechnique string         `json:"attack_technique,omitempty" yaml:"attack_technique,omitempty"`
+	Entities        []EntityRef    `json:"entities,omitempty" yaml:"entities,omitempty"`
+	EvidenceRefs    []EvidenceRef  `json:"evidence_refs" yaml:"evidence_refs"`
+	Details         map[string]any `json:"details,omitempty" yaml:"details,omitempty"`
+	Remediation     string         `json:"remediation,omitempty" yaml:"remediation,omitempty"`
+	SnapshotID      string         `json:"snapshot_id,omitempty" yaml:"snapshot_id,omitempty"`
+	CreatedAt       time.Time      `json:"created_at,omitempty" yaml:"created_at,omitempty"`
 }
 
 // Validate enforces the finding invariants: identity, valid severity/confidence

@@ -238,7 +238,7 @@ func runNTDSAttributes(args []string, stdout, stderr io.Writer) int {
 }
 
 func runAudit(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSet("audit", "usage: adioe-adforensics audit -w <workspace> [--format md|html|json|csv] [-o <file>]", stderr)
+	fs := newFlagSet("audit", "usage: adioe-adforensics audit -w <workspace> [--format md|html|json|yaml|csv] [-o <file>]", stderr)
 	wsDir := fs.String("workspace", "", "workspace directory")
 	fs.StringVar(wsDir, "w", "", "workspace directory (alias)")
 	format := fs.String("format", "md", "report format")
@@ -279,7 +279,7 @@ func runAudit(args []string, stdout, stderr io.Writer) int {
 }
 
 func runReport(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSet("report", "usage: adioe-adforensics report -w <workspace> [--format md|html|json|csv] [-o <file>]", stderr)
+	fs := newFlagSet("report", "usage: adioe-adforensics report -w <workspace> [--format md|html|json|yaml|csv] [-o <file>]", stderr)
 	wsDir := fs.String("workspace", "", "workspace directory")
 	fs.StringVar(wsDir, "w", "", "workspace directory (alias)")
 	format := fs.String("format", "md", "report format")
@@ -306,7 +306,20 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 }
 
 func renderOfflineReport(stdout, stderr io.Writer, format, output string, data report.Data) int {
-	rendered, err := report.Render(format, data)
+	normalized := strings.ToLower(strings.TrimSpace(format))
+	if normalized == "yml" {
+		normalized = "yaml"
+	}
+	if normalized == "markdown" {
+		normalized = "md"
+	}
+	switch normalized {
+	case "md", "html", "json", "yaml", "csv":
+	default:
+		fmt.Fprintf(stderr, "error: invalid format %q (valid: md, html, json, yaml, csv)\n", format)
+		return cli.ExitUsage
+	}
+	rendered, err := report.Render(normalized, data)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return cli.ExitError
@@ -316,11 +329,11 @@ func renderOfflineReport(stdout, stderr io.Writer, format, output string, data r
 			fmt.Fprintf(stderr, "error: %v\n", err)
 			return cli.ExitError
 		}
-		fmt.Fprintf(stdout, "report written to %s\n", output)
-		return cli.ExitOK
+		cli.Statusf(stdout, "report written to %s\n", output)
+		return cli.FindingsExitCode(data.Findings)
 	}
 	_, _ = stdout.Write(rendered)
-	return cli.ExitOK
+	return cli.FindingsExitCode(data.Findings)
 }
 
 func appendOfflineAudit(wsDir, capability, target, result string) error {

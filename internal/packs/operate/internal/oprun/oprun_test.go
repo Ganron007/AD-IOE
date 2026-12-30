@@ -67,6 +67,45 @@ func TestExecutePinnedPassesResolvedEndpointAndAudits(t *testing.T) {
 	if err != nil || len(audit) != 2 || audit[0].Result != "started" || audit[1].Result != "ok" {
 		t.Fatalf("audit = %+v err=%v", audit, err)
 	}
+	if len(audit[0].PinnedEndpoints) != 1 || audit[0].PinnedEndpoints[0] != "127.0.0.1:445" {
+		t.Fatalf("started pinned endpoints = %+v", audit[0].PinnedEndpoints)
+	}
+	if len(audit[1].PinnedEndpoints) != 1 || audit[1].PinnedEndpoints[0] != "127.0.0.1:445" {
+		t.Fatalf("final pinned endpoints = %+v", audit[1].PinnedEndpoints)
+	}
+	if res, err := w.Verify(); err != nil || !res.OK {
+		t.Fatalf("verify after pinned audit: res=%+v err=%v", res, err)
+	}
+}
+
+func TestExecutePinnedRecoversPanicIntoAudit(t *testing.T) {
+	w := testWorkspace(t)
+	var errOut bytes.Buffer
+	code := ExecutePinned(Spec{
+		Capability: testCapability(), WorkspaceDir: w.Path(), Authorized: true,
+		Endpoints: []policy.Endpoint{{Host: "127.0.0.1", Port: 445}},
+	}, io.Discard, &errOut, func(*corews.Workspace, []policy.Endpoint) (string, []string, error) {
+		panic("boom")
+	})
+	if code != cli.ExitError {
+		t.Fatalf("panic callback exit=%d want %d", code, cli.ExitError)
+	}
+	if !bytes.Contains(errOut.Bytes(), []byte("panic")) {
+		t.Fatalf("panic not reported to stderr: %q", errOut.String())
+	}
+	audit, err := w.AuditEntries()
+	if err != nil || len(audit) != 2 {
+		t.Fatalf("audit entries=%+v err=%v", audit, err)
+	}
+	if audit[0].Result != "started" || audit[1].Result != "panic" {
+		t.Fatalf("panic audit results = %q, %q", audit[0].Result, audit[1].Result)
+	}
+	if len(audit[1].PinnedEndpoints) != 1 || audit[1].PinnedEndpoints[0] != "127.0.0.1:445" {
+		t.Fatalf("panic audit pinned endpoints = %+v", audit[1].PinnedEndpoints)
+	}
+	if res, err := w.Verify(); err != nil || !res.OK {
+		t.Fatalf("verify after panic record: res=%+v err=%v", res, err)
+	}
 }
 
 func TestExecutePinnedDryRunSkipsResolution(t *testing.T) {

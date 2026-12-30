@@ -36,8 +36,16 @@ func withPipe(opts HostOpsOptions, pipe string, sid syntax.SyntaxID, fn func(ndr
 	return fn(rpc)
 }
 
-// ServiceExec creates and starts a service via SCMR (psexec-style execution).
+// ServiceExec creates and starts a service via SCMR (psexec-style execution)
+// and removes the temporary service after execution.
 func ServiceExec(opts HostOpsOptions, serviceName, command string) (string, error) {
+	return ServiceExecWithOptions(opts, serviceName, command, true)
+}
+
+// ServiceExecWithOptions creates and starts a service via SCMR. With cleanup
+// true (the default used by ServiceExec) the service is deleted and its handle
+// closed after the command runs, matching Manticore's CreateAndRun semantics.
+func ServiceExecWithOptions(opts HostOpsOptions, serviceName, command string, cleanup bool) (string, error) {
 	if strings.TrimSpace(serviceName) == "" || strings.TrimSpace(command) == "" {
 		return "", fmt.Errorf("rpc: service name and command are required")
 	}
@@ -52,10 +60,27 @@ func ServiceExec(opts HostOpsOptions, serviceName, command string) (string, erro
 		return "", fmt.Errorf("rpc: connect svcctl: %w", err)
 	}
 	defer scm.Close()
-	if err := scm.CreateAndRun(serviceName, command); err != nil {
-		return "", fmt.Errorf("rpc: service exec: %w", err)
+	if cleanup {
+		if err := scm.CreateAndRun(serviceName, command); err != nil {
+			return "", fmt.Errorf("rpc: service exec: %w", err)
+		}
+		return fmt.Sprintf("service %q created, started and removed", serviceName), nil
 	}
-	return fmt.Sprintf("service %q created and started", serviceName), nil
+	mgr, err := scm.OpenSCManager(ms_scmr.SCManagerCreateService)
+	if err != nil {
+		return "", fmt.Errorf("rpc: open SCM: %w", err)
+	}
+	defer scm.CloseHandle(mgr)
+	svc, err := scm.CreateService(mgr, serviceName, serviceName, command, ms_scmr.ServiceAllAccess)
+	if err != nil {
+		return "", fmt.Errorf("rpc: create service: %w", err)
+	}
+	// Start error is expected for non-service commands; the process has run.
+	_ = scm.StartService(svc)
+	if err := scm.CloseHandle(svc); err != nil {
+		return "", fmt.Errorf("rpc: close service: %w", err)
+	}
+	return fmt.Sprintf("service %q created and started (retained; --cleanup=false)", serviceName), nil
 }
 
 // ServiceCreate creates a service via SCMR.

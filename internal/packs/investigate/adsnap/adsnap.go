@@ -23,6 +23,11 @@ import (
 
 // Run executes the adioe-adsnap CLI.
 func Run(args []string, stdout, stderr io.Writer) int {
+	rest, ok := cli.PrepareGlobalArgs(args, stderr)
+	if !ok {
+		return cli.ExitUsage
+	}
+	args = rest
 	if len(args) == 0 {
 		usage(stderr)
 		return cli.ExitUsage
@@ -78,7 +83,7 @@ func usage(w io.Writer) {
 
 Usage:
   adioe-adsnap snapshot --dc <host> -w <workspace> [auth flags] [flags]
-  adioe-adsnap audit -w <workspace> [--format md|html|json|csv] [-o <file>]
+  adioe-adsnap audit -w <workspace> [--format md|html|json|yaml|csv] [-o <file>]
   adioe-adsnap acl check -w <workspace> <principal> [--json]
   adioe-adsnap acl paths -w <workspace> --from <A> --to <B> [--json]
   adioe-adsnap keycred list -w <workspace> [--account <name>] [--json]
@@ -86,7 +91,7 @@ Usage:
   adioe-adsnap adcs posture -w <workspace> [--json]
   adioe-adsnap replication -w <workspace> [--json]
   adioe-adsnap diff [--json] [--save] <workspaceA> <workspaceB>
-  adioe-adsnap report -w <workspace> [--format md|html|json|csv] [-o <file>]
+  adioe-adsnap report -w <workspace> [--format md|html|json|yaml|csv] [-o <file>]
   adioe-adsnap version
 
 snapshot flags:
@@ -101,7 +106,7 @@ snapshot flags:
   --http-enrollment-ca <ca>  Mark a CA's HTTP enrollment endpoint as exposed (repeatable)
   --weak-cert-binding        Assert StrongCertificateBindingEnforcement < 2 (ESC10)
   --no-icpr-encryption       Assert ICertPassage RPC encryption is not required (ESC11)
-  --format md|html|json|csv  Report format (default md)
+  --format md|html|json|yaml|csv  Report format (default md)
   -o, --output <file>        Write report to file
 Auth flags: -u/--user, -p/--password, -d/--domain, -H/--hashes, -k/--kerberos, --ldaps, --starttls, --insecure.
 
@@ -210,10 +215,16 @@ func workspaceSummary(w *corews.Workspace) report.WorkspaceSummary {
 
 func renderTo(stdout, stderr io.Writer, format string, data report.Data, output string) int {
 	normalized := strings.ToLower(strings.TrimSpace(format))
+	if normalized == "yml" {
+		normalized = "yaml"
+	}
+	if normalized == "markdown" {
+		normalized = "md"
+	}
 	switch normalized {
-	case "md", "markdown", "html", "json", "csv":
+	case "md", "html", "json", "yaml", "csv":
 	default:
-		fmt.Fprintf(stderr, "error: invalid format %q\n", format)
+		fmt.Fprintf(stderr, "error: invalid format %q (valid: md, html, json, yaml, csv)\n", format)
 		return cli.ExitUsage
 	}
 	rendered, err := report.Render(normalized, data)
@@ -226,11 +237,11 @@ func renderTo(stdout, stderr io.Writer, format string, data report.Data, output 
 			fmt.Fprintf(stderr, "error: write output: %v\n", err)
 			return cli.ExitError
 		}
-		fmt.Fprintf(stdout, "report written to %s\n", output)
-		return cli.ExitOK
+		cli.Statusf(stdout, "report written to %s\n", output)
+		return cli.FindingsExitCode(data.Findings)
 	}
 	_, _ = stdout.Write(rendered)
-	return cli.ExitOK
+	return cli.FindingsExitCode(data.Findings)
 }
 
 func runSnapshot(args []string, stdout, stderr io.Writer) int {
@@ -270,9 +281,9 @@ func runSnapshot(args []string, stdout, stderr io.Writer) int {
 	}
 	formatLower := strings.ToLower(strings.TrimSpace(*format))
 	switch formatLower {
-	case "md", "markdown", "html", "json", "csv":
+	case "md", "markdown", "html", "json", "yaml", "yml", "csv":
 	default:
-		fmt.Fprintf(stderr, "error: invalid format %q\n", *format)
+		fmt.Fprintf(stderr, "error: invalid format %q (valid: md, html, json, yaml, csv)\n", *format)
 		return cli.ExitUsage
 	}
 	w, err := corews.Open(*workspaceDir)

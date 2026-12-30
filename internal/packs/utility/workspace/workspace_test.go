@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Ganron007/AD-IOE/internal/cli"
+	"github.com/Ganron007/AD-IOE/internal/core/model"
 	"github.com/Ganron007/AD-IOE/internal/core/report"
 	corews "github.com/Ganron007/AD-IOE/internal/core/workspace"
 )
@@ -230,6 +231,57 @@ func TestVerifyAuditChainTamperViaCLI(t *testing.T) {
 	code, out, _ = run(t, "verify", dir)
 	if code != cli.ExitVerificationFailed || !strings.Contains(out, "hash mismatch") {
 		t.Fatalf("tampered audit: exit=%d out=%q", code, out)
+	}
+}
+
+func TestReportYAMLAndFailOnThreshold(t *testing.T) {
+	tmp := t.TempDir()
+	base := filepath.Join(tmp, "reporting")
+	if code, _, errOut := run(t, "init", base); code != cli.ExitOK {
+		t.Fatalf("init failed: %d %s", code, errOut)
+	}
+	dir := base + corews.DirSuffix
+	w, err := corews.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	artifact := corews.Artifact{ArtifactID: "art-1", Kind: "test", SHA256: strings.Repeat("a", 64)}
+	if err := w.AppendArtifact(&artifact); err != nil {
+		t.Fatal(err)
+	}
+	store, err := corews.OpenStore(w.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.InsertFinding(model.Finding{
+		RuleID: "AD-EXP-001", Title: "Kerberoastable account", Severity: model.SeverityHigh,
+		Confidence:   model.ConfidenceHigh,
+		Entities:     []model.EntityRef{{Type: "account", Key: "rid:1001"}},
+		EvidenceRefs: []model.EvidenceRef{{ArtifactID: "art-1", Locator: "ldap:CN=svc"}},
+	})
+	_ = store.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := run(t, "report", "--format", "yaml", dir)
+	if code != cli.ExitOK || !strings.Contains(out, "rule_id: AD-EXP-001") || !strings.Contains(out, "findings:") {
+		t.Fatalf("yaml report exit=%d out=%q err=%q", code, out, errOut)
+	}
+	code, out, errOut = run(t, "report", "--format", "yaml", "--fail-on", "high", dir)
+	if code != cli.ExitFindingsThreshold {
+		t.Fatalf("fail-on high exit=%d want %d (out=%q err=%q)", code, cli.ExitFindingsThreshold, out, errOut)
+	}
+	code, _, _ = run(t, "report", "--format", "yaml", "--fail-on", "critical", dir)
+	if code != cli.ExitOK {
+		t.Fatalf("fail-on critical exit=%d want 0", code)
+	}
+	if code, _, _ := run(t, "report", "--fail-on", "invalid", dir); code != cli.ExitUsage {
+		t.Fatalf("invalid fail-on exit=%d want 2", code)
+	}
+	// Global diagnostics flags are accepted without affecting output.
+	code, out, _ = run(t, "report", "--debug", "--quiet", "--no-color", dir)
+	if code != cli.ExitOK || !strings.Contains(out, "AD-EXP-001") {
+		t.Fatalf("global flags report exit=%d out=%q", code, out)
 	}
 }
 

@@ -5,8 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"golang.org/x/crypto/md4"
-
+	manticoremd4 "github.com/TheManticoreProject/Manticore/crypto/md4"
 	mldap "github.com/TheManticoreProject/Manticore/network/ldap"
 	tattributes "github.com/TheManticoreProject/Manticore/windows/activedirectory/attributes"
 )
@@ -87,39 +86,75 @@ func (c *Client) TargetedKerberoast(dn, spn string, roast func() error) error {
 	return nil
 }
 
+// GMSAPasswordInfo is the derived gMSA credential plus safe metadata from the
+// MSDS-MANAGEDPASSWORD_BLOB. Previous password bytes are never returned; only
+// their presence is exposed.
+type GMSAPasswordInfo struct {
+	Password                       string
+	NTHashHex                      string
+	HasPreviousPassword            bool
+	QueryPasswordIntervalTicks     int64
+	UnchangedPasswordIntervalTicks int64
+}
+
+// ParseGMSAPasswordInfo decodes an MSDS-MANAGEDPASSWORD_BLOB, derives the gMSA
+// NT hash (MD4 of the UTF-16LE managed password bytes), and surfaces previous
+// password presence and password-interval metadata.
+func ParseGMSAPasswordInfo(raw []byte) (GMSAPasswordInfo, error) {
+	blob, err := tattributes.ParseManagedPasswordBlob(raw)
+	if err != nil {
+		return GMSAPasswordInfo{}, fmt.Errorf("directory: parse msDS-ManagedPassword: %w", err)
+	}
+	sum := manticoremd4.Sum(blob.CurrentPasswordBytes)
+	return GMSAPasswordInfo{
+		Password:                       blob.CurrentPassword,
+		NTHashHex:                      hex.EncodeToString(sum[:]),
+		HasPreviousPassword:            len(blob.PreviousPasswordBytes) > 0,
+		QueryPasswordIntervalTicks:     blob.QueryPasswordIntervalTicks,
+		UnchangedPasswordIntervalTicks: blob.UnchangedPasswordIntervalTicks,
+	}, nil
+}
+
 // ParseGMSAPasswordBlob decodes an MSDS-MANAGEDPASSWORD_BLOB and derives the
 // gMSA NT hash (MD4 of the UTF-16LE managed password bytes).
 func ParseGMSAPasswordBlob(raw []byte) (password string, ntHashHex string, err error) {
-	blob, err := tattributes.ParseManagedPasswordBlob(raw)
+	info, err := ParseGMSAPasswordInfo(raw)
 	if err != nil {
-		return "", "", fmt.Errorf("directory: parse msDS-ManagedPassword: %w", err)
+		return "", "", err
 	}
-	pwBytes := blob.CurrentPasswordBytes
-	h := md4.New()
-	_, _ = h.Write(pwBytes)
-	sum := h.Sum(nil)
-	return blob.CurrentPassword, hex.EncodeToString(sum), nil
+	return info.Password, info.NTHashHex, nil
+}
+
+// ReadGMSAPasswordInfo queries msDS-ManagedPassword for the gMSA object at
+// accountDN and returns the password, NT hash and safe metadata. The LDAP
+// principal must have read access to the attribute.
+func (c *Client) ReadGMSAPasswordInfo(accountDN string) (GMSAPasswordInfo, error) {
+	if c == nil || c.sess == nil {
+		return GMSAPasswordInfo{}, fmt.Errorf("directory: not connected")
+	}
+	entries, err := c.sess.QueryBaseObject(accountDN, "(objectClass=*)", []string{"msDS-ManagedPassword"})
+	if err != nil {
+		return GMSAPasswordInfo{}, fmt.Errorf("directory: query gMSA: %w", err)
+	}
+	if len(entries) == 0 {
+		return GMSAPasswordInfo{}, fmt.Errorf("directory: object %q not found", accountDN)
+	}
+	vals := entries[0].GetRawAttributeValues("msDS-ManagedPassword")
+	if len(vals) == 0 || len(vals[0]) == 0 {
+		return GMSAPasswordInfo{}, fmt.Errorf("directory: msDS-ManagedPassword is empty or not readable for %q", accountDN)
+	}
+	return ParseGMSAPasswordInfo(vals[0])
 }
 
 // ReadGMSAPassword queries msDS-ManagedPassword for the gMSA object at
 // accountDN and returns the cleartext password and derived NT hash. The LDAP
 // principal must have read access to the attribute.
 func (c *Client) ReadGMSAPassword(accountDN string) (password string, ntHashHex string, err error) {
-	if c == nil || c.sess == nil {
-		return "", "", fmt.Errorf("directory: not connected")
-	}
-	entries, err := c.sess.QueryBaseObject(accountDN, "(objectClass=*)", []string{"msDS-ManagedPassword"})
+	info, err := c.ReadGMSAPasswordInfo(accountDN)
 	if err != nil {
-		return "", "", fmt.Errorf("directory: query gMSA: %w", err)
+		return "", "", err
 	}
-	if len(entries) == 0 {
-		return "", "", fmt.Errorf("directory: object %q not found", accountDN)
-	}
-	vals := entries[0].GetRawAttributeValues("msDS-ManagedPassword")
-	if len(vals) == 0 || len(vals[0]) == 0 {
-		return "", "", fmt.Errorf("directory: msDS-ManagedPassword is empty or not readable for %q", accountDN)
-	}
-	return ParseGMSAPasswordBlob(vals[0])
+	return info.Password, info.NTHashHex, nil
 }
 
 // ReadRBCD returns the allowed SIDs configured in the RBCD descriptor of dn.

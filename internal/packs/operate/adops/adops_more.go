@@ -435,7 +435,15 @@ func runExportSecrets(args []string, stdout, stderr io.Writer) int {
 		if err := os.Chmod(output, 0o600); err != nil {
 			return "", nil, err
 		}
-		return fmt.Sprintf("%d secret record(s) exported", len(cleaned)), []string{output}, nil
+		artifacts := []string{output}
+		if cli.ActiveGlobal().SaveSecrets {
+			vaultPath, verr := cli.SaveVaultSecrets(w, map[string][]byte{"adops/export-secrets": payload}, stderr)
+			if verr != nil {
+				return "", nil, fmt.Errorf("vault: %w", verr)
+			}
+			artifacts = append(artifacts, vaultPath)
+		}
+		return fmt.Sprintf("%d secret record(s) exported", len(cleaned)), artifacts, nil
 	})
 }
 

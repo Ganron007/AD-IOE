@@ -4,7 +4,9 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strings"
+	"time"
 
+	adkerb "github.com/Ganron007/AD-IOE/internal/adapters/kerberos"
 	winspool "github.com/TheManticoreProject/Manticore/network/dcerpc/interfaces/12345678-1234-abcd-ef00-0123456789ab/1.0"
 	winspoolfunctions "github.com/TheManticoreProject/Manticore/network/dcerpc/interfaces/12345678-1234-abcd-ef00-0123456789ab/1.0/functions"
 	efsiface "github.com/TheManticoreProject/Manticore/network/dcerpc/interfaces/c681d488-d850-11d0-8c52-00c04fd90f7e/1.0"
@@ -15,6 +17,7 @@ import (
 	"github.com/TheManticoreProject/Manticore/network/dcerpc/ms-protocols/msproto"
 	"github.com/TheManticoreProject/Manticore/network/dcerpc/ndr"
 	"github.com/TheManticoreProject/Manticore/network/dcerpc/syntax"
+	"github.com/TheManticoreProject/Manticore/windows/credentials"
 	"github.com/TheManticoreProject/Manticore/windows/guid"
 	mseven6 "github.com/TheManticoreProject/Manticore/windows/protocols/ms-even6"
 	msrprn "github.com/TheManticoreProject/Manticore/windows/protocols/ms-rprn"
@@ -146,23 +149,87 @@ func CoerceSpoolss(opts HostOpsOptions, printerPath string) error {
 // InvokeRaw calls an arbitrary DCE/RPC opnum with an opaque NDR stub over an
 // SMB named pipe. It is the expert-only escape hatch used by `winops rpc call`.
 func InvokeRaw(opts HostOpsOptions, uuid string, major, minor uint16, pipe string, opnum uint16, stub []byte) ([]byte, error) {
+	return InvokeRawTransport(opts, "smb", uuid, major, minor, pipe, opnum, stub)
+}
+
+// InvokeRawTransport calls an arbitrary DCE/RPC opnum over either an SMB named
+// pipe ("smb", the default) or ncacn_ip_tcp ("tcp"). For TCP, opts.Host must
+// be the policy-pinned address and opts.Port the approved numeric TCP port.
+func InvokeRawTransport(opts HostOpsOptions, transportName, uuid string, major, minor uint16, pipe string, opnum uint16, stub []byte) ([]byte, error) {
 	g, err := guid.FromFormatD(strings.TrimSpace(uuid))
 	if err != nil {
 		return nil, fmt.Errorf("rpc: invalid interface UUID: %w", err)
 	}
 	sid := syntax.SyntaxID{UUID: *g, MajorVersion: major, MinorVersion: minor}
-	c, err := smbIPCDial(opts)
-	if err != nil {
-		return nil, err
+	switch strings.ToLower(strings.TrimSpace(transportName)) {
+	case "", "smb":
+		if strings.TrimSpace(pipe) == "" {
+			return nil, fmt.Errorf("rpc: named pipe is required for SMB raw RPC")
+		}
+		c, err := smbIPCDial(opts)
+		if err != nil {
+			return nil, err
+		}
+		defer c.TreeDisconnect()
+		defer c.Disconnect()
+		rpcClient, done, err := msproto.NewPipeBinder(c, pipe).Bind(sid)
+		if err != nil {
+			return nil, err
+		}
+		defer done()
+		return rpcClient.Call(opnum, stub)
+	case "tcp":
+		if strings.TrimSpace(opts.Host) == "" || opts.Port <= 0 || opts.Port > 65535 {
+			return nil, fmt.Errorf("rpc: ncacn_ip_tcp raw RPC requires an approved target host and explicit TCP port")
+		}
+		var binder *msproto.TCPBinder
+		if opts.Kerberos {
+			realm := strings.ToUpper(strings.TrimSpace(opts.Realm))
+			if realm == "" {
+				realm = strings.ToUpper(strings.TrimSpace(opts.Domain))
+			}
+			kdc := strings.TrimSpace(opts.KDC)
+			if kdc == "" {
+				if strings.TrimSpace(opts.ServerName) != "" {
+					kdc = strings.TrimSpace(opts.ServerName)
+				} else {
+					kdc = opts.Host
+				}
+			}
+			kc, kerr := adkerb.BuildClient(adkerb.ClientOptions{
+				Username: opts.User, Realm: realm, KDC: kdc,
+				Password: opts.Password, NTHashHex: opts.Hashes, AESKeyHex: opts.AESKey,
+				KeytabPath: opts.Keytab, CCachePath: opts.CCache, KirbiPath: opts.Kirbi,
+				RealmKDCs: opts.RealmKDCs, KDCResolver: adkerb.PinnedKDCResolver(realm, kdc, opts.RealmKDCs),
+			})
+			if kerr != nil {
+				return nil, fmt.Errorf("rpc: kerberos: %w", kerr)
+			}
+			spn := strings.TrimSpace(opts.SPN)
+			if spn == "" {
+				targetName := strings.TrimSpace(opts.ServerName)
+				if targetName == "" {
+					targetName = opts.Host
+				}
+				spn = "host/" + targetName
+			}
+			binder = &msproto.TCPBinder{Host: opts.Host, Port: opts.Port, Timeout: 10 * time.Second, Kerberos: kc, SPN: spn}
+		} else {
+			creds, cerr := credentials.NewCredentials(opts.Domain, opts.User, opts.Password, opts.Hashes)
+			if cerr != nil {
+				return nil, fmt.Errorf("rpc: credentials: %w", cerr)
+			}
+			binder = msproto.NewTCPBinder(opts.Host, opts.Port, creds, 10*time.Second)
+		}
+		rpcClient, done, err := binder.Bind(sid)
+		if err != nil {
+			return nil, err
+		}
+		defer done()
+		return rpcClient.Call(opnum, stub)
+	default:
+		return nil, fmt.Errorf("rpc: unsupported raw RPC transport %q (valid: smb, tcp)", transportName)
 	}
-	defer c.TreeDisconnect()
-	defer c.Disconnect()
-	rpcClient, done, err := msproto.NewPipeBinder(c, pipe).Bind(sid)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	return rpcClient.Call(opnum, stub)
 }
 
 // StubHex decodes a command-line hex stub.

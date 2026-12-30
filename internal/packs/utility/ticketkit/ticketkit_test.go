@@ -86,6 +86,13 @@ func TestGPPCommand(t *testing.T) {
 	}
 }
 
+func TestSaveSecretsRequiresWorkspace(t *testing.T) {
+	code, _, errOut := run(t, "hash", "--type", "nt", "--stdin", "--save-secrets")
+	if code != cli.ExitUsage || !strings.Contains(errOut, "--save-secrets requires") {
+		t.Fatalf("hash --save-secrets no workspace exit=%d err=%q", code, errOut)
+	}
+}
+
 func TestSecretInputRequiresStdinOrTerminal(t *testing.T) {
 	oldTerminal := isSecretTerminal
 	isSecretTerminal = func() bool { return false }

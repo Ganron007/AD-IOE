@@ -30,12 +30,15 @@ type CredentialView struct {
 
 // SensorOptions configures decoy SMB1/SMB2 listeners.
 type SensorOptions struct {
-	SMB1Addr     string
-	SMB2Addr     string
-	ServerName   string
-	DomainName   string
-	Shares       map[string]map[string]string
-	FakeRPC      []FakeRPCService
+	SMB1Addr   string
+	SMB2Addr   string
+	ServerName string
+	DomainName string
+	Shares     map[string]map[string]string
+	FakeRPC    []FakeRPCService
+	// ExportHashes enables crackable Hashcat 5500/5600 lines on captured
+	// credentials. It is off by default (metadata and challenge only).
+	ExportHashes bool
 	OnCredential func(CredentialView)
 }
 
@@ -58,6 +61,20 @@ type Sensor struct {
 
 // Err reports runtime listener errors. A bind/startup error is returned
 // synchronously by StartSensor; this channel is for later serve failures.
+func credentialView(c smb1.Credential, exportHashes bool) CredentialView {
+	remote := ""
+	if c.RemoteAddr != nil {
+		remote = c.RemoteAddr.String()
+	}
+	view := CredentialView{Timestamp: c.Time, RemoteAddr: remote, Domain: c.Domain, Username: c.Username, Workstation: c.Workstation, ServerChallenge: fmt.Sprintf("%x", c.ServerChallenge), NTLMv2: c.IsNTLMv2()}
+	if exportHashes {
+		if line, mode, err := c.Hashcat(); err == nil {
+			view.HashcatLine, view.HashcatMode = line, mode
+		}
+	}
+	return view
+}
+
 func (s *Sensor) Err() <-chan error {
 	if s == nil {
 		return nil
@@ -98,11 +115,7 @@ func StartSensor(opts SensorOptions) (*Sensor, error) {
 		if opts.OnCredential == nil {
 			return
 		}
-		view := CredentialView{Timestamp: c.Time, RemoteAddr: c.RemoteAddr.String(), Domain: c.Domain, Username: c.Username, Workstation: c.Workstation, ServerChallenge: fmt.Sprintf("%x", c.ServerChallenge), NTLMv2: c.IsNTLMv2()}
-		if line, mode, err := c.Hashcat(); err == nil {
-			view.HashcatLine, view.HashcatMode = line, mode
-		}
-		opts.OnCredential(view)
+		opts.OnCredential(credentialView(c, opts.ExportHashes))
 	}
 	shareEntries := make([]rpcpipe.ShareEntry, 0, len(opts.Shares)+1)
 	for name := range opts.Shares {

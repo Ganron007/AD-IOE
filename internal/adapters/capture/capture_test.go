@@ -7,9 +7,21 @@ import (
 	"testing"
 	"time"
 
+	spnego "github.com/TheManticoreProject/Manticore/crypto/spnego"
+	ntlmauth "github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/message/authenticate"
+	ntlmchallenge "github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/message/challenge"
+	ntlmneg "github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/message/negotiate"
+	ntlmflags "github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/message/negotiate/flags"
+	"github.com/TheManticoreProject/Manticore/network/dcerpc/syntax"
+	"github.com/TheManticoreProject/Manticore/network/dcerpc/v5/pdu"
+	"github.com/TheManticoreProject/Manticore/network/kerberos/v5/messages"
 	"github.com/TheManticoreProject/Manticore/network/llmnr/class"
 	"github.com/TheManticoreProject/Manticore/network/llmnr/llmnr_type"
 	llmnrmessage "github.com/TheManticoreProject/Manticore/network/llmnr/message"
+	llmnrheader "github.com/TheManticoreProject/Manticore/network/llmnr/message/header"
+	smb2codes "github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/commands/codes"
+	smb2header "github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/header"
+	smb2flags "github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/header/flags"
 	"github.com/TheManticoreProject/Manticore/windows/guid"
 )
 
@@ -52,26 +64,33 @@ func TestDCERPCBindAnnotatesRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bind := make([]byte, 52)
-	bind[0], bind[2] = 5, 11
-	binary.LittleEndian.PutUint16(bind[8:10], uint16(len(bind)))
-	binary.LittleEndian.PutUint32(bind[12:16], 1)
-	binary.LittleEndian.PutUint16(bind[16:18], 4280)
-	binary.LittleEndian.PutUint16(bind[18:20], 4280)
-	bind[24] = 1
-	binary.LittleEndian.PutUint16(bind[28:30], 0)
-	binary.LittleEndian.PutUint16(bind[30:32], 1)
-	copy(bind[32:48], guidObj.ToBytes())
-	binary.LittleEndian.PutUint16(bind[48:50], 5)
-	binary.LittleEndian.PutUint16(bind[50:52], 0)
-	req := make([]byte, 26)
-	req[0], req[2] = 5, 0
-	binary.LittleEndian.PutUint16(req[8:10], uint16(len(req)))
-	binary.LittleEndian.PutUint32(req[12:16], 2)
-	binary.LittleEndian.PutUint32(req[16:20], 0)
-	binary.LittleEndian.PutUint16(req[20:22], 0)
-	binary.LittleEndian.PutUint16(req[22:24], 3)
-	streams := []Stream{{Key: "flow", Client: Endpoint{IP: "10.0.0.5", Port: 1}, Server: Endpoint{IP: "10.0.0.10", Port: 2}, ClientToServer: append(bind, req...), FirstSeen: time.Unix(1, 0)}}
+	bind := &pdu.Bind{
+		Header:       pdu.NewHeader(pdu.PacketTypeBind, pdu.PFCFirstFrag|pdu.PFCLastFrag, 1),
+		MaxXmitFrag:  4280,
+		MaxRecvFrag:  4280,
+		AssocGroupID: 0,
+		ContextList: []pdu.ContextElement{{
+			ContextID:      0,
+			AbstractSyntax: syntax.SyntaxID{UUID: *guidObj, MajorVersion: 5, MinorVersion: 0},
+			TransferSyntaxes: []syntax.SyntaxID{
+				syntax.NDRTransferSyntax(),
+			},
+		}},
+	}
+	bindBytes, err := bind.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := &pdu.Request{
+		Header:    pdu.NewHeader(pdu.PacketTypeRequest, pdu.PFCFirstFrag|pdu.PFCLastFrag, 2),
+		ContextID: 0,
+		Opnum:     3,
+	}
+	reqBytes, err := req.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	streams := []Stream{{Key: "flow", Client: Endpoint{IP: "10.0.0.5", Port: 1}, Server: Endpoint{IP: "10.0.0.10", Port: 2}, ClientToServer: append(bindBytes, reqBytes...), FirstSeen: time.Unix(1, 0)}}
 	events, err := Analyze(streams, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -84,6 +103,154 @@ func TestDCERPCBindAnnotatesRequest(t *testing.T) {
 	}
 	if request == nil || request.Data["opnum"] != uint16(3) || request.Data["interface_uuid"] != "e3514235-4b06-11d1-ab04-00c04fc2dcd2" {
 		t.Fatalf("unexpected DCE/RPC events: %+v", events)
+	}
+}
+
+func TestDCERPCContextIDsAndPacketTypes(t *testing.T) {
+	ifaceA, _ := guid.FromFormatD("e3514235-4b06-11d1-ab04-00c04fc2dcd2")
+	ifaceB, _ := guid.FromFormatD("367abb81-9844-35f1-ad32-98f038001003")
+	bind := &pdu.Bind{
+		Header:      pdu.NewHeader(pdu.PacketTypeBind, pdu.PFCFirstFrag|pdu.PFCLastFrag, 1),
+		MaxXmitFrag: 4280,
+		MaxRecvFrag: 4280,
+		ContextList: []pdu.ContextElement{
+			{ContextID: 0, AbstractSyntax: syntax.SyntaxID{UUID: *ifaceA, MajorVersion: 5, MinorVersion: 0}, TransferSyntaxes: []syntax.SyntaxID{syntax.NDRTransferSyntax()}},
+			{ContextID: 1, AbstractSyntax: syntax.SyntaxID{UUID: *ifaceB, MajorVersion: 3, MinorVersion: 0}, TransferSyntaxes: []syntax.SyntaxID{syntax.NDRTransferSyntax()}},
+		},
+	}
+	bindBytes, err := bind.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload []byte
+	payload = append(payload, bindBytes...)
+	for ctxID, opnum := range map[uint16]uint16{0: 3, 1: 12} {
+		req := &pdu.Request{
+			Header:    pdu.NewHeader(pdu.PacketTypeRequest, pdu.PFCFirstFrag|pdu.PFCLastFrag, uint32(opnum+10)),
+			ContextID: ctxID,
+			Opnum:     opnum,
+		}
+		b, err := req.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload = append(payload, b...)
+	}
+	stream := Stream{Key: "flow", Client: Endpoint{IP: "10.0.0.5", Port: 1}, Server: Endpoint{IP: "10.0.0.10", Port: 2}, ClientToServer: payload, FirstSeen: time.Unix(1, 0)}
+	events, err := Analyze([]Stream{stream}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[uint16]string{}
+	for _, e := range events {
+		if e.Protocol == "dcerpc" && e.Type == "request" {
+			cid, _ := e.Data["context_id"].(uint16)
+			got[cid], _ = e.Data["interface_uuid"].(string)
+		}
+	}
+	if got[0] != "e3514235-4b06-11d1-ab04-00c04fc2dcd2" || got[1] != "367abb81-9844-35f1-ad32-98f038001003" {
+		t.Fatalf("multiplexed context annotations = %+v (events=%+v)", got, events)
+	}
+	// Verify all DCE/RPC v5 packet type labels, including 16..19 and 1..3.
+	for pt, want := range map[pdu.PacketType]string{
+		pdu.PacketTypePing: "ping", pdu.PacketTypeResponse: "response", pdu.PacketTypeFault: "fault",
+		pdu.PacketTypeAuth3: "auth3", pdu.PacketTypeShutdown: "shutdown",
+		pdu.PacketTypeCoCancel: "co_cancel", pdu.PacketTypeOrphaned: "orphaned",
+	} {
+		h := pdu.NewHeader(pt, pdu.PFCFirstFrag|pdu.PFCLastFrag, 9)
+		h.FragLength = pdu.HeaderSize
+		raw, err := h.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if event, _, ok := parseDCE(raw); !ok || event.typ != want {
+			t.Fatalf("ptype %d: event=%+v ok=%v want=%q", pt, event, ok, want)
+		}
+	}
+}
+
+func TestSMB2HeaderDecoderSignedFlags(t *testing.T) {
+	hdr := smb2header.NewHeader()
+	hdr.Command = smb2codes.SMB2_WRITE
+	hdr.Status = 0xC0000022
+	hdr.Flags = smb2flags.SMB2_FLAGS_SIGNED | smb2flags.SMB2_FLAGS_SERVER_TO_REDIR
+	hdr.MessageId = 42
+	hdr.SessionId = 0x11223344
+	hdr.TreeId = 7
+	raw, err := hdr.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream := Stream{Key: "flow", Client: Endpoint{IP: "10.0.0.5", Port: 1}, Server: Endpoint{IP: "10.0.0.10", Port: 2}, ClientToServer: raw, FirstSeen: time.Unix(1, 0)}
+	events, err := Analyze([]Stream{stream}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].Type != "write" || events[0].Data["signed"] != true || events[0].Data["tree_id"] != uint32(7) {
+		t.Fatalf("SMB2 decoded event = %+v", events)
+	}
+}
+
+func TestNTLMIdentityAndSPNEGODecoding(t *testing.T) {
+	neg, err := ntlmneg.CreateNegotiateMessage("", "", ntlmflags.NTLMSSP_NEGOTIATE_UNICODE|ntlmflags.NTLMSSP_NEGOTIATE_EXTENDED_SESSIONSECURITY|ntlmflags.NTLMSSP_NEGOTIATE_KEY_EXCH, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chal, err := ntlmchallenge.CreateChallengeMessage(neg, [8]byte{1, 2, 3, 4, 5, 6, 7, 8}, "LAB", ntlmchallenge.TargetTypeDomain, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, err := ntlmauth.CreateAuthenticateMessage(chal, "alice", "Password123!", "LAB", "WS01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawAuth, err := auth.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapped, err := spnego.CreateNegTokenInit(rawAuth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream := Stream{Key: "flow", Client: Endpoint{IP: "10.0.0.5", Port: 1}, Server: Endpoint{IP: "10.0.0.10", Port: 2}, ClientToServer: wrapped, FirstSeen: time.Unix(1, 0)}
+	events, err := Analyze([]Stream{stream}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].Protocol != "ntlm" || events[0].Type != "authenticate" {
+		t.Fatalf("NTLM events = %+v", events)
+	}
+	if events[0].Data["domain"] != "LAB" || events[0].Data["user"] != "alice" || events[0].Data["workstation"] != "WS01" {
+		t.Fatalf("NTLM identity metadata = %+v", events[0].Data)
+	}
+}
+
+func TestLinkTypeSLL2Preserved(t *testing.T) {
+	pkt := testEthernetTCP("10.0.0.1", "10.0.0.2", 1234, 445, 1, []byte("x"))
+	pcap := writeClassicPCAP([]Packet{{Timestamp: time.Unix(1, 0).UTC(), LinkType: 276, Data: pkt}})
+	// Patch the classic header link type to SLL2 (276).
+	binary.LittleEndian.PutUint32(pcap[20:24], 276)
+	packets, err := ParsePCAP(pcap)
+	if err != nil || len(packets) != 1 || packets[0].LinkType != 276 {
+		t.Fatalf("SLL2 link type packets=%+v err=%v", packets, err)
+	}
+	pcapng := writePCAPNG(pkt)
+	// IDB starts at SHB (28 bytes) + 8-byte block header; link type field at +8 of body.
+	binary.LittleEndian.PutUint16(pcapng[28+8:28+10], 276)
+	packets, err = ParsePCAP(pcapng)
+	if err != nil || len(packets) != 1 || packets[0].LinkType != 276 {
+		t.Fatalf("PCAPNG SLL2 link type packets=%+v err=%v", packets, err)
+	}
+}
+
+func TestTCPSequenceWraparound(t *testing.T) {
+	segs := []tcpSegment{
+		{seq: 0xfffffffc, data: []byte("HELLO"), stamp: time.Unix(1, 0)},
+		{seq: 0x00000001, data: []byte("WORLD"), stamp: time.Unix(2, 0)},
+	}
+	out, gaps, err := joinSegments(segs, DefaultLimits().MaxStreamBytes, DefaultLimits().MaxReassembledBytes, 0)
+	if err != nil || gaps != 0 || string(out) != "HELLOWORLD" {
+		t.Fatalf("wraparound reassembly = %q gaps=%d err=%v", out, gaps, err)
 	}
 }
 
@@ -172,6 +339,83 @@ func TestSMB2NegotiateEventTypeAndSegmentTimestamp(t *testing.T) {
 	}
 	if !events[0].Timestamp.Equal(t1) || !events[1].Timestamp.Equal(t2) {
 		t.Fatalf("event timestamps=%v,%v want=%v,%v", events[0].Timestamp, events[1].Timestamp, t1, t2)
+	}
+}
+
+func TestLLMNRResponseAnswerExtraction(t *testing.T) {
+	msg := llmnrmessage.NewMessage()
+	msg.Header.Identifier = 0x4242
+	msg.Header.Flags = llmnrheader.FlagQR
+	msg.AddAnswerClassINTypeA("fileserver", "10.0.0.66")
+	data, err := msg.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkt := testEthernetUDP("10.0.0.66", "224.0.0.251", 5355, 5355, data)
+	_, datagrams, err := Reassemble([]Packet{{Timestamp: time.Unix(1, 0), LinkType: 1, Data: pkt}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := Analyze(nil, datagrams)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("events=%+v err=%v", events, err)
+	}
+	if events[0].Data["response"] != true || events[0].Data["name"] != "fileserver" {
+		t.Fatalf("LLMNR response metadata = %+v", events[0].Data)
+	}
+	ips, _ := events[0].Data["answer_ips"].([]string)
+	if len(ips) != 1 || ips[0] != "10.0.0.66" {
+		t.Fatalf("LLMNR answer_ips = %#v", events[0].Data["answer_ips"])
+	}
+}
+
+func TestKerberosASRepTGSRepAndUDP(t *testing.T) {
+	ticket := messages.Ticket{
+		TktVno: 5,
+		Realm:  "LAB.LOCAL",
+		SName:  messages.PrincipalName{NameType: messages.NameTypeSRVInst, NameString: []string{"cifs", "host.lab.local"}},
+		EncPart: messages.EncryptedData{
+			EType:  23,
+			Cipher: []byte{1, 2, 3, 4},
+		},
+	}
+	client := messages.PrincipalName{NameType: messages.NameTypePrincipal, NameString: []string{"alice"}}
+	asRep := messages.ASRep{
+		CRealm: "LAB.LOCAL", CName: client, Ticket: ticket,
+		EncPart: messages.EncryptedData{EType: 18, Cipher: []byte{5, 6, 7}},
+	}
+	asWire, err := asRep.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tgsRep := messages.TGSRep{
+		CRealm: "LAB.LOCAL", CName: client, Ticket: ticket,
+		EncPart: messages.EncryptedData{EType: 18, Cipher: []byte{8, 9, 10}},
+	}
+	tgsWire, err := tgsRep.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		wire []byte
+		typ  string
+	}{
+		{"as_rep", asWire, "as_rep"},
+		{"tgs_rep", tgsWire, "tgs_rep"},
+	} {
+		events, err := Analyze(nil, []Datagram{{
+			Timestamp: time.Unix(1, 0), Source: Endpoint{IP: "10.0.0.10", Port: 88}, Dest: Endpoint{IP: "10.0.0.5", Port: 50000}, Data: tc.wire,
+		}})
+		if err != nil || len(events) != 1 {
+			t.Fatalf("%s datagram events=%+v err=%v", tc.name, events, err)
+		}
+		if events[0].Protocol != "kerberos" || events[0].Type != tc.typ {
+			t.Fatalf("%s event=%+v", tc.name, events[0])
+		}
+		if events[0].Data["ticket_etype"] != 23 {
+			t.Fatalf("%s ticket_etype=%v want 23", tc.name, events[0].Data["ticket_etype"])
+		}
 	}
 }
 

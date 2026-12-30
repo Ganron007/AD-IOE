@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/Ganron007/AD-IOE/internal/cli"
+	"github.com/Ganron007/AD-IOE/internal/core/model"
 	corews "github.com/Ganron007/AD-IOE/internal/core/workspace"
 )
 
@@ -52,6 +53,39 @@ func TestCapscopeIngestEventsFindAndReport(t *testing.T) {
 	w, _ := corews.Open(ws.Path())
 	if res, err := w.Verify(); err != nil || !res.OK {
 		t.Fatalf("verify: res=%+v err=%v", res, err)
+	}
+}
+
+func TestCapscopeReportYAMLAndFailOn(t *testing.T) {
+	ws, err := corews.Init(filepath.Join(t.TempDir(), "report.adioe"), corews.InitOptions{Name: "report"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	artifact := corews.Artifact{ArtifactID: "art-1", Kind: "pcap", SHA256: strings.Repeat("a", 64)}
+	if err := ws.AppendArtifact(&artifact); err != nil {
+		t.Fatal(err)
+	}
+	store, err := corews.OpenStore(ws.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.InsertFinding(model.Finding{
+		RuleID: "ACT-009", Title: "Event log clearing observed", Severity: model.SeverityHigh,
+		Confidence:   model.ConfidenceHigh,
+		Entities:     []model.EntityRef{{Type: "activity_event", Key: "event:0"}},
+		EvidenceRefs: []model.EvidenceRef{{ArtifactID: "art-1", Locator: "pcap:event:0"}},
+	})
+	_ = store.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := run(t, "report", "-w", ws.Path(), "--format", "yaml")
+	if code != cli.ExitOK || !strings.Contains(out, "rule_id: ACT-009") {
+		t.Fatalf("yaml report exit=%d out=%q err=%q", code, out, errOut)
+	}
+	code, _, errOut = run(t, "report", "-w", ws.Path(), "--format", "json", "--fail-on", "high")
+	if code != cli.ExitFindingsThreshold {
+		t.Fatalf("fail-on high exit=%d want %d err=%q", code, cli.ExitFindingsThreshold, errOut)
 	}
 }
 

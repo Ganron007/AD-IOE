@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"github.com/Ganron007/AD-IOE/internal/adapters/kerberos"
@@ -20,6 +21,11 @@ import (
 )
 
 func Run(args []string, stdout, stderr io.Writer) int {
+	rest, ok := cli.PrepareGlobalArgs(args, stderr)
+	if !ok {
+		return cli.ExitUsage
+	}
+	args = rest
 	if len(args) == 0 {
 		usage(stderr)
 		return cli.ExitUsage
@@ -162,6 +168,31 @@ func capFor(id, summary, risk string, mutation model.Mutation) policy.Capability
 	return policy.Capability{ID: id, Tool: "adioe-adcsops", Pillar: policy.PillarOperate, Summary: summary, Mutation: mutation, TargetKinds: []string{"ldap", "smb", "kdc"}, RequiresEngagement: true, RequiresScope: true, Risk: risk}
 }
 
+func saveADCSSecret(w *corews.Workspace, key string, data []byte, stderr io.Writer) ([]string, error) {
+	if !cli.ActiveGlobal().SaveSecrets {
+		return nil, nil
+	}
+	if w == nil {
+		return nil, fmt.Errorf("vault: workspace is required")
+	}
+	path, err := cli.SaveVaultSecrets(w, map[string][]byte{key: data}, stderr)
+	if err != nil {
+		return nil, fmt.Errorf("vault: %w", err)
+	}
+	return []string{path}, nil
+}
+
+func saveADCSSecretFile(w *corews.Workspace, key, path string, stderr io.Writer) ([]string, error) {
+	if !cli.ActiveGlobal().SaveSecrets || strings.TrimSpace(path) == "" {
+		return nil, nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("vault: read %s: %w", path, err)
+	}
+	return saveADCSSecret(w, key, raw, stderr)
+}
+
 func runRequest(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("request", "usage: adioe-adcsops request [flags] --dc <host> --ca <CA> --template <T> --cert-out <f> --key-out <f>", stderr)
 	var c common
@@ -189,7 +220,18 @@ func runRequest(args []string, stdout, stderr io.Writer) int {
 		if _, err := rpc.RequestCertificate(opts); err != nil {
 			return "", nil, err
 		}
-		return fmt.Sprintf("certificate written to %s (key %s)", c.certOut, c.keyOut), []string{c.certOut, c.keyOut}, nil
+		artifacts := []string{c.certOut, c.keyOut}
+		vaultArtifacts, verr := saveADCSSecretFile(w, "adcsops/request.cert", c.certOut, stderr)
+		if verr != nil {
+			return "", nil, verr
+		}
+		artifacts = append(artifacts, vaultArtifacts...)
+		vaultArtifacts, verr = saveADCSSecretFile(w, "adcsops/request.key", c.keyOut, stderr)
+		if verr != nil {
+			return "", nil, verr
+		}
+		artifacts = append(artifacts, vaultArtifacts...)
+		return fmt.Sprintf("certificate written to %s (key %s)", c.certOut, c.keyOut), artifacts, nil
 	})
 }
 
@@ -233,7 +275,21 @@ func runPKINIT(args []string, stdout, stderr io.Writer) int {
 			return "", nil, err
 		}
 		fmt.Fprintf(stdout, "nt_hash: %s\n", hash)
-		return fmt.Sprintf("PKINIT TGT obtained for %s@%s (NT hash printed to stdout)", c.auth.User, c.realmValue()), nil, nil
+		var artifacts []string
+		vaultArtifacts, verr := saveADCSSecret(w, "adcsops/pkinit.nt_hash", []byte(hash+"\n"), stderr)
+		if verr != nil {
+			return "", nil, verr
+		}
+		artifacts = append(artifacts, vaultArtifacts...)
+		if strings.TrimSpace(*out) != "" {
+			artifacts = append([]string{*out}, artifacts...)
+			vaultArtifacts, verr = saveADCSSecretFile(w, "adcsops/pkinit.ccache", *out, stderr)
+			if verr != nil {
+				return "", nil, verr
+			}
+			artifacts = append(artifacts, vaultArtifacts...)
+		}
+		return fmt.Sprintf("PKINIT TGT obtained for %s@%s (NT hash printed to stdout)", c.auth.User, c.realmValue()), artifacts, nil
 	})
 }
 
@@ -282,6 +338,30 @@ func runChain(args []string, stdout, stderr io.Writer) int {
 			return "", []string{c.certOut, c.keyOut}, err
 		}
 		fmt.Fprintf(stdout, "nt_hash: %s\n", hash)
-		return fmt.Sprintf("ADCS chain completed for %s@%s (NT hash printed to stdout)", c.auth.User, c.realmValue()), []string{c.certOut, c.keyOut}, nil
+		artifacts := []string{c.certOut, c.keyOut}
+		for _, entry := range []struct{ key, path string }{
+			{"adcsops/chain.cert", c.certOut},
+			{"adcsops/chain.key", c.keyOut},
+		} {
+			vaultArtifacts, verr := saveADCSSecretFile(w, entry.key, entry.path, stderr)
+			if verr != nil {
+				return "", artifacts, verr
+			}
+			artifacts = append(artifacts, vaultArtifacts...)
+		}
+		vaultArtifacts, verr := saveADCSSecret(w, "adcsops/chain.nt_hash", []byte(hash+"\n"), stderr)
+		if verr != nil {
+			return "", artifacts, verr
+		}
+		artifacts = append(artifacts, vaultArtifacts...)
+		if strings.TrimSpace(*out) != "" {
+			artifacts = append(artifacts, *out)
+			vaultArtifacts, verr = saveADCSSecretFile(w, "adcsops/chain.ccache", *out, stderr)
+			if verr != nil {
+				return "", artifacts, verr
+			}
+			artifacts = append(artifacts, vaultArtifacts...)
+		}
+		return fmt.Sprintf("ADCS chain completed for %s@%s (NT hash printed to stdout)", c.auth.User, c.realmValue()), artifacts, nil
 	})
 }

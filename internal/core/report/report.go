@@ -1,6 +1,6 @@
-// Package report renders ADIOE workspace findings into Markdown, HTML, JSON
-// and CSV. Secrets are never placed in findings, so reports remain safe to
-// share by default.
+// Package report renders ADIOE workspace findings into Markdown, HTML, JSON,
+// YAML and CSV. Secrets are never placed in findings, so reports remain safe
+// to share by default.
 package report
 
 import (
@@ -12,31 +12,33 @@ import (
 	"strings"
 	"time"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/Ganron007/AD-IOE/internal/core/model"
 	"github.com/Ganron007/AD-IOE/internal/core/workspace"
 )
 
 // WorkspaceSummary is the serializable workspace metadata included in reports.
 type WorkspaceSummary struct {
-	WorkspaceID string          `json:"workspace_id"`
-	Name        string          `json:"name"`
-	Kind        string          `json:"kind"`
-	Profile     string          `json:"profile"`
-	CreatedAt   time.Time       `json:"created_at"`
-	CreatedBy   string          `json:"created_by,omitempty"`
-	ToolVersion string          `json:"tool_version,omitempty"`
-	Scope       workspace.Scope `json:"scope"`
+	WorkspaceID string          `json:"workspace_id" yaml:"workspace_id"`
+	Name        string          `json:"name" yaml:"name"`
+	Kind        string          `json:"kind" yaml:"kind"`
+	Profile     string          `json:"profile" yaml:"profile"`
+	CreatedAt   time.Time       `json:"created_at" yaml:"created_at"`
+	CreatedBy   string          `json:"created_by,omitempty" yaml:"created_by,omitempty"`
+	ToolVersion string          `json:"tool_version,omitempty" yaml:"tool_version,omitempty"`
+	Scope       workspace.Scope `json:"scope" yaml:"scope"`
 }
 
 // Data is the complete report input.
 type Data struct {
-	GeneratedAt     time.Time        `json:"generated_at"`
-	Workspace       WorkspaceSummary `json:"workspace"`
-	ManifestEntries int              `json:"manifest_entries"`
-	AuditEntries    int              `json:"audit_entries"`
-	Counts          workspace.Counts `json:"counts"`
-	Findings        []model.Finding  `json:"findings"`
-	Note            string           `json:"note,omitempty"`
+	GeneratedAt     time.Time        `json:"generated_at" yaml:"generated_at"`
+	Workspace       WorkspaceSummary `json:"workspace" yaml:"workspace"`
+	ManifestEntries int              `json:"manifest_entries" yaml:"manifest_entries"`
+	AuditEntries    int              `json:"audit_entries" yaml:"audit_entries"`
+	Counts          workspace.Counts `json:"counts" yaml:"counts"`
+	Findings        []model.Finding  `json:"findings" yaml:"findings"`
+	Note            string           `json:"note,omitempty" yaml:"note,omitempty"`
 }
 
 // Build collects workspace metadata, counts and findings from the store.
@@ -97,7 +99,8 @@ func Build(w *workspace.Workspace) (Data, error) {
 	}, nil
 }
 
-// Render renders d in the requested format: md|markdown, html, json or csv.
+// Render renders d in the requested format: md|markdown, html, json, yaml|yml
+// or csv.
 func Render(format string, d Data) ([]byte, error) {
 	if d.Findings == nil {
 		d.Findings = []model.Finding{}
@@ -113,10 +116,16 @@ func Render(format string, d Data) ([]byte, error) {
 			return nil, fmt.Errorf("report: encode json: %w", err)
 		}
 		return append(b, '\n'), nil
+	case "yaml", "yml":
+		b, err := yaml.Marshal(d)
+		if err != nil {
+			return nil, fmt.Errorf("report: encode yaml: %w", err)
+		}
+		return b, nil
 	case "csv":
 		return renderCSV(d)
 	default:
-		return nil, fmt.Errorf("report: invalid format %q (valid: md, html, json, csv)", format)
+		return nil, fmt.Errorf("report: invalid format %q (valid: md, html, json, yaml, csv)", format)
 	}
 }
 

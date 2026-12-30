@@ -4,6 +4,7 @@
 package adops
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -21,6 +22,11 @@ import (
 
 // Run executes the adioe-adops CLI.
 func Run(args []string, stdout, stderr io.Writer) int {
+	rest, ok := cli.PrepareGlobalArgs(args, stderr)
+	if !ok {
+		return cli.ExitUsage
+	}
+	args = rest
 	if len(args) == 0 {
 		usage(stderr)
 		return cli.ExitUsage
@@ -284,13 +290,32 @@ func runDCSync(args []string, stdout, stderr io.Writer) int {
 			_, err := (&policy.Gate{}).AuthorizePort(w, pinned, port)
 			return err
 		}
+		saveAccounts := func(accounts []rpc.DCSyncAccountSecrets) ([]string, error) {
+			if !cli.ActiveGlobal().SaveSecrets {
+				return nil, nil
+			}
+			var b strings.Builder
+			for _, a := range accounts {
+				b.WriteString(a.SecretsdumpLine())
+				b.WriteByte('\n')
+			}
+			path, err := cli.SaveVaultSecrets(w, map[string][]byte{"adops/dcsync": []byte(b.String())}, stderr)
+			if err != nil {
+				return nil, fmt.Errorf("vault: %w", err)
+			}
+			return []string{path}, nil
+		}
 		if *all {
 			accounts, err := rpc.DCSyncAll(opts, *nc)
 			if err != nil {
 				return "", nil, err
 			}
 			printAccounts(accounts)
-			return fmt.Sprintf("DCSync completed for %d account(s)", len(accounts)), nil, nil
+			artifacts, err := saveAccounts(accounts)
+			if err != nil {
+				return "", nil, err
+			}
+			return fmt.Sprintf("DCSync completed for %d account(s)", len(accounts)), artifacts, nil
 		}
 		var (
 			sec rpc.DCSyncAccountSecrets
@@ -308,7 +333,11 @@ func runDCSync(args []string, stdout, stderr io.Writer) int {
 			return "", nil, err
 		}
 		printAccounts([]rpc.DCSyncAccountSecrets{sec})
-		return fmt.Sprintf("DCSync completed for %s", sec.SAMAccountName), nil, nil
+		artifacts, err := saveAccounts([]rpc.DCSyncAccountSecrets{sec})
+		if err != nil {
+			return "", nil, err
+		}
+		return fmt.Sprintf("DCSync completed for %s", sec.SAMAccountName), artifacts, nil
 	})
 }
 
@@ -576,19 +605,47 @@ func runGMSA(args []string, stdout, stderr io.Writer) int {
 			return "", nil, err
 		}
 		defer client.Close()
-		password, hash, err := client.ReadGMSAPassword(dn)
+		info, err := client.ReadGMSAPasswordInfo(dn)
 		if err != nil {
 			return "", nil, err
 		}
+		var artifacts []string
+		if cli.ActiveGlobal().SaveSecrets {
+			raw, merr := json.Marshal(map[string]any{
+				"dn":                                dn,
+				"password":                          info.Password,
+				"nt_hash":                           info.NTHashHex,
+				"has_previous_password":             info.HasPreviousPassword,
+				"query_password_interval_ticks":     info.QueryPasswordIntervalTicks,
+				"unchanged_password_interval_ticks": info.UnchangedPasswordIntervalTicks,
+			})
+			if merr != nil {
+				return "", nil, merr
+			}
+			path, verr := cli.SaveVaultSecrets(w, map[string][]byte{"adops/gmsa": raw}, stderr)
+			if verr != nil {
+				return "", nil, fmt.Errorf("vault: %w", verr)
+			}
+			artifacts = []string{path}
+		}
 		if asJSON {
 			_ = cli.WriteJSON(stdout, struct {
-				DN       string `json:"dn"`
-				Password string `json:"password"`
-				NTHash   string `json:"nt_hash"`
-			}{DN: dn, Password: password, NTHash: hash})
+				DN                             string `json:"dn"`
+				Password                       string `json:"password"`
+				NTHash                         string `json:"nt_hash"`
+				HasPreviousPassword            bool   `json:"has_previous_password"`
+				QueryPasswordIntervalTicks     int64  `json:"query_password_interval_ticks"`
+				UnchangedPasswordIntervalTicks int64  `json:"unchanged_password_interval_ticks"`
+			}{
+				DN: dn, Password: info.Password, NTHash: info.NTHashHex,
+				HasPreviousPassword:            info.HasPreviousPassword,
+				QueryPasswordIntervalTicks:     info.QueryPasswordIntervalTicks,
+				UnchangedPasswordIntervalTicks: info.UnchangedPasswordIntervalTicks,
+			})
 		} else {
-			fmt.Fprintf(stdout, "password: %s\nnt_hash: %s\n", password, hash)
+			fmt.Fprintf(stdout, "password: %s\nnt_hash: %s\nhas_previous_password: %t\nquery_password_interval_ticks: %d\nunchanged_password_interval_ticks: %d\n",
+				info.Password, info.NTHashHex, info.HasPreviousPassword, info.QueryPasswordIntervalTicks, info.UnchangedPasswordIntervalTicks)
 		}
-		return fmt.Sprintf("gMSA password read for %s", dn), nil, nil
+		return fmt.Sprintf("gMSA password read for %s", dn), artifacts, nil
 	})
 }

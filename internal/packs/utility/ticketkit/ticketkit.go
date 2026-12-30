@@ -20,6 +20,11 @@ import (
 
 // Run executes the adioe-ticketkit CLI.
 func Run(args []string, stdout, stderr io.Writer) int {
+	rest, ok := cli.PrepareGlobalArgs(args, stderr)
+	if !ok {
+		return cli.ExitUsage
+	}
+	args = rest
 	if len(args) == 0 {
 		usage(stderr)
 		return cli.ExitUsage
@@ -182,11 +187,17 @@ func runConvert(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("convert", "usage: adioe-ticketkit convert [--out <file>] <file.ccache|file.kirbi>", stderr)
 	out := fs.String("out", "", "output file")
 	fs.StringVar(out, "o", "", "output file (alias)")
+	wsDir := fs.String("workspace", "", "workspace directory (required with --save-secrets)")
+	fs.StringVar(wsDir, "w", "", "workspace directory (alias)")
 	if err := cli.ParseInterspersed(fs, args); err != nil {
 		return cli.ExitUsage
 	}
 	if fs.NArg() != 1 || strings.TrimSpace(*out) == "" {
 		fmt.Fprintln(stderr, "error: input file and --out <file> are required")
+		return cli.ExitUsage
+	}
+	if cli.ActiveGlobal().SaveSecrets && strings.TrimSpace(*wsDir) == "" {
+		fmt.Fprintln(stderr, "error: --save-secrets requires -w/--workspace")
 		return cli.ExitUsage
 	}
 	in := strings.ToLower(fs.Arg(0))
@@ -205,7 +216,18 @@ func runConvert(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "error: unsupported input extension for %q (expected .ccache or .kirbi)\n", fs.Arg(0))
 		return cli.ExitUsage
 	}
-	fmt.Fprintf(stdout, "wrote %s\n", *out)
+	if cli.ActiveGlobal().SaveSecrets {
+		raw, err := os.ReadFile(*out)
+		if err != nil {
+			fmt.Fprintf(stderr, "error: vault: %v\n", err)
+			return cli.ExitError
+		}
+		if _, err := cli.SaveVaultSecretsDir(*wsDir, map[string][]byte{"ticketkit/convert": raw}, stderr); err != nil {
+			fmt.Fprintf(stderr, "error: vault: %v\n", err)
+			return cli.ExitError
+		}
+	}
+	cli.Statusf(stdout, "wrote %s\n", *out)
 	return cli.ExitOK
 }
 
@@ -215,7 +237,13 @@ func runHash(args []string, stdout, stderr io.Writer) int {
 	user := fs.String("user", "", "username (required for dcc/dcc2)")
 	rounds := fs.Int("rounds", 10240, "PBKDF2 rounds for dcc2")
 	stdin := fs.Bool("stdin", false, "read the password from stdin")
+	wsDir := fs.String("workspace", "", "workspace directory (required with --save-secrets)")
+	fs.StringVar(wsDir, "w", "", "workspace directory (alias)")
 	if err := cli.ParseInterspersed(fs, args); err != nil {
+		return cli.ExitUsage
+	}
+	if cli.ActiveGlobal().SaveSecrets && strings.TrimSpace(*wsDir) == "" {
+		fmt.Fprintln(stderr, "error: --save-secrets requires -w/--workspace")
 		return cli.ExitUsage
 	}
 	if fs.NArg() != 0 {
@@ -243,15 +271,23 @@ func runHash(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return cli.ExitUsage
 	}
+	var output string
 	switch kind {
 	case "nt":
-		fmt.Fprintln(stdout, kerberos.HashNTHex(password))
+		output = kerberos.HashNTHex(password)
 	case "lm":
-		fmt.Fprintln(stdout, kerberos.HashLMHex(password))
+		output = kerberos.HashLMHex(password)
 	case "dcc":
-		fmt.Fprintln(stdout, kerberos.HashDCCHex(*user, password))
+		output = kerberos.HashDCCHex(*user, password)
 	case "dcc2":
-		fmt.Fprintln(stdout, kerberos.HashDCC2Hashcat(*user, password, *rounds))
+		output = kerberos.HashDCC2Hashcat(*user, password, *rounds)
+	}
+	fmt.Fprintln(stdout, output)
+	if cli.ActiveGlobal().SaveSecrets {
+		if _, err := cli.SaveVaultSecretsDir(*wsDir, map[string][]byte{"ticketkit/hash/" + kind: []byte(output + "\n")}, stderr); err != nil {
+			fmt.Fprintf(stderr, "error: vault: %v\n", err)
+			return cli.ExitError
+		}
 	}
 	return cli.ExitOK
 }
@@ -263,7 +299,13 @@ func runGPP(args []string, stdout, stderr io.Writer) int {
 	}
 	fs := newFlagSet("gpp decrypt", "usage: adioe-ticketkit gpp decrypt [--stdin]", stderr)
 	stdin := fs.Bool("stdin", false, "read the cpassword from stdin")
+	wsDir := fs.String("workspace", "", "workspace directory (required with --save-secrets)")
+	fs.StringVar(wsDir, "w", "", "workspace directory (alias)")
 	if err := cli.ParseInterspersed(fs, args[1:]); err != nil {
+		return cli.ExitUsage
+	}
+	if cli.ActiveGlobal().SaveSecrets && strings.TrimSpace(*wsDir) == "" {
+		fmt.Fprintln(stderr, "error: --save-secrets requires -w/--workspace")
 		return cli.ExitUsage
 	}
 	if fs.NArg() != 0 {
@@ -281,6 +323,12 @@ func runGPP(args []string, stdout, stderr io.Writer) int {
 		return cli.ExitError
 	}
 	fmt.Fprintln(stdout, plain)
+	if cli.ActiveGlobal().SaveSecrets {
+		if _, err := cli.SaveVaultSecretsDir(*wsDir, map[string][]byte{"ticketkit/gpp": []byte(plain + "\n")}, stderr); err != nil {
+			fmt.Fprintf(stderr, "error: vault: %v\n", err)
+			return cli.ExitError
+		}
+	}
 	return cli.ExitOK
 }
 

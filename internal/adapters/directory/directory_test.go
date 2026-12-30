@@ -174,7 +174,12 @@ func TestParseGMSAPasswordBlob(t *testing.T) {
 		binary.LittleEndian.PutUint16(b[:], c)
 		pwBytes = append(pwBytes, b[:]...)
 	}
-	blob := &tattributes.ManagedPasswordBlob{CurrentPasswordBytes: pwBytes, QueryPasswordIntervalTicks: 1, UnchangedPasswordIntervalTicks: 1}
+	blob := &tattributes.ManagedPasswordBlob{
+		CurrentPasswordBytes:           pwBytes,
+		PreviousPasswordBytes:          append([]byte(nil), pwBytes...),
+		QueryPasswordIntervalTicks:     864000000000,
+		UnchangedPasswordIntervalTicks: 2592000000000,
+	}
 	raw := tattributes.MarshalManagedPasswordBlob(blob)
 	gotPass, gotHash, err := ParseGMSAPasswordBlob(raw)
 	if err != nil {
@@ -185,6 +190,21 @@ func TestParseGMSAPasswordBlob(t *testing.T) {
 	}
 	if len(gotHash) != 32 {
 		t.Fatalf("hash = %q", gotHash)
+	}
+	info, err := ParseGMSAPasswordInfo(raw)
+	if err != nil {
+		t.Fatalf("ParseGMSAPasswordInfo: %v", err)
+	}
+	if !info.HasPreviousPassword {
+		t.Fatal("expected HasPreviousPassword true")
+	}
+	if info.QueryPasswordIntervalTicks != 864000000000 || info.UnchangedPasswordIntervalTicks != 2592000000000 {
+		t.Fatalf("interval metadata = %+v", info)
+	}
+	noPrev := &tattributes.ManagedPasswordBlob{CurrentPasswordBytes: pwBytes, QueryPasswordIntervalTicks: 1, UnchangedPasswordIntervalTicks: 1}
+	info, err = ParseGMSAPasswordInfo(tattributes.MarshalManagedPasswordBlob(noPrev))
+	if err != nil || info.HasPreviousPassword {
+		t.Fatalf("no previous metadata = %+v err=%v", info, err)
 	}
 	if _, _, err := ParseGMSAPasswordBlob([]byte("short")); err == nil {
 		t.Fatal("short blob must error")

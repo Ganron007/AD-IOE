@@ -155,6 +155,22 @@ func TestLsGetSearchDiffFromReg(t *testing.T) {
 	}
 }
 
+func TestTriageYAMLAndFailOn(t *testing.T) {
+	hive := writeHive(t, "ntuser.hive", runKeyHive())
+	code, out, errOut := run(t, "triage", "--format", "yaml", hive)
+	if code != cli.ExitOK || !strings.Contains(out, "rule_id: REG-PER-001") {
+		t.Fatalf("yaml triage exit=%d out=%q err=%q", code, out, errOut)
+	}
+	code, _, errOut = run(t, "triage", "--format", "json", "--fail-on", "medium", hive)
+	if code != cli.ExitFindingsThreshold {
+		t.Fatalf("fail-on medium exit=%d want %d err=%q", code, cli.ExitFindingsThreshold, errOut)
+	}
+	code, _, _ = run(t, "triage", "--fail-on", "critical", hive)
+	if code != cli.ExitOK {
+		t.Fatalf("fail-on critical exit=%d want 0", code)
+	}
+}
+
 func TestUsageErrors(t *testing.T) {
 	if code, _, _ := run(t); code != cli.ExitUsage {
 		t.Fatalf("no args exit=%d", code)

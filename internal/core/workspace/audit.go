@@ -28,6 +28,7 @@ type AuditRecord struct {
 	Profile          string    `json:"profile,omitempty"`
 	Mutation         string    `json:"mutation,omitempty"`
 	Targets          []string  `json:"targets,omitempty"`
+	PinnedEndpoints  []string  `json:"pinned_endpoints,omitempty"`
 	ArgsRedacted     []string  `json:"args_redacted,omitempty"`
 	AuthorizationRef string    `json:"authorization_ref,omitempty"`
 	Result           string    `json:"result,omitempty"`
@@ -48,6 +49,7 @@ type auditHashInput struct {
 	Profile          string    `json:"profile,omitempty"`
 	Mutation         string    `json:"mutation,omitempty"`
 	Targets          []string  `json:"targets,omitempty"`
+	PinnedEndpoints  []string  `json:"pinned_endpoints,omitempty"`
 	ArgsRedacted     []string  `json:"args_redacted,omitempty"`
 	AuthorizationRef string    `json:"authorization_ref,omitempty"`
 	Result           string    `json:"result,omitempty"`
@@ -66,6 +68,7 @@ func (r AuditRecord) hashInput() auditHashInput {
 		Profile:          r.Profile,
 		Mutation:         r.Mutation,
 		Targets:          r.Targets,
+		PinnedEndpoints:  r.PinnedEndpoints,
 		ArgsRedacted:     r.ArgsRedacted,
 		AuthorizationRef: r.AuthorizationRef,
 		Result:           r.Result,
@@ -292,5 +295,3 @@ func validateAuditChain(records []AuditRecord) error {
 	}
 	return nil
 }
-
-

@@ -354,21 +354,35 @@ func runEventLog(args []string, stdout, stderr io.Writer) int {
 }
 
 func runRPCCall(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSet("rpc call", "usage: adioe-winops rpc call [flags] --target <host> --uuid <UUID> --pipe <pipe> --opnum <n> --stub <hex>", stderr)
+	fs := newFlagSet("rpc call", "usage: adioe-winops rpc call [flags] --target <host> --uuid <UUID> [--transport smb --pipe <pipe> | --transport tcp --port <tcp-port>] --opnum <n> --stub <hex>", stderr)
 	var c hostCommon
 	registerHostCommon(fs, &c)
 	uuid := fs.String("uuid", "", "interface UUID")
 	major := fs.Uint("major", 1, "interface major version")
 	minor := fs.Uint("minor", 0, "interface minor version")
-	pipe := fs.String("pipe", "", "IPC$ named pipe")
+	transport := fs.String("transport", "smb", "RPC transport: smb (named pipe) or tcp (ncacn_ip_tcp)")
+	pipe := fs.String("pipe", "", "IPC$ named pipe (smb transport)")
 	opnum := fs.Uint("opnum", 0, "opnum")
 	stub := fs.String("stub", "", "NDR stub in hex")
 	out := fs.String("out", "", "write raw response to file")
 	if err := cli.ParseInterspersed(fs, args); err != nil {
 		return cli.ExitUsage
 	}
-	if fs.NArg() != 0 || strings.TrimSpace(c.target) == "" || strings.TrimSpace(*uuid) == "" || strings.TrimSpace(*pipe) == "" {
-		fmt.Fprintln(stderr, "error: --target, --uuid and --pipe are required")
+	tr := strings.ToLower(strings.TrimSpace(*transport))
+	if tr != "smb" && tr != "tcp" {
+		fmt.Fprintf(stderr, "error: invalid --transport %q (valid: smb, tcp)\n", *transport)
+		return cli.ExitUsage
+	}
+	if fs.NArg() != 0 || strings.TrimSpace(c.target) == "" || strings.TrimSpace(*uuid) == "" {
+		fmt.Fprintln(stderr, "error: --target and --uuid are required")
+		return cli.ExitUsage
+	}
+	if tr == "smb" && strings.TrimSpace(*pipe) == "" {
+		fmt.Fprintln(stderr, "error: --pipe is required for --transport smb")
+		return cli.ExitUsage
+	}
+	if tr == "tcp" && (c.port <= 0 || c.port > 65535) {
+		fmt.Fprintln(stderr, "error: --transport tcp requires an explicit --port <1-65535>")
 		return cli.ExitUsage
 	}
 	if *major > 0xffff || *minor > 0xffff || *opnum > 0xffff {
@@ -380,18 +394,26 @@ func runRPCCall(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "error: invalid --stub hex: %v\n", err)
 		return cli.ExitUsage
 	}
-	uuidV, pipeV, outV := *uuid, *pipe, *out
+	uuidV, pipeV, outV, transportV := *uuid, *pipe, *out, tr
 	majorV, minorV, opnumV := uint16(*major), uint16(*minor), uint16(*opnum)
+	endpoint := c.targetEndpoint()
+	if tr == "tcp" {
+		endpoint = policy.Endpoint{Host: strings.TrimSpace(c.target), Port: c.port}
+	}
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   c.capability("operate.winops.rpc.call", "Expert raw DCE/RPC invocation", model.MutationDestructive, "critical"),
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, Confirmed: c.confirmed, DryRun: c.dryRun,
-		Targets: []string{strings.TrimSpace(c.target)}, Endpoints: []policy.Endpoint{c.targetEndpoint()}, Args: args,
+		Targets: []string{strings.TrimSpace(c.target)}, Endpoints: []policy.Endpoint{endpoint}, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
 		pinned, perr := pinnedFromApproved(approved)
 		if perr != nil {
 			return "", nil, perr
 		}
-		resp, err := rpc.InvokeRaw(c.rpcOptionsWithHost(pinned.DialHost()), uuidV, majorV, minorV, pipeV, opnumV, stubBytes)
+		opts := c.rpcOptionsWithHost(pinned.DialHost())
+		if tr == "tcp" {
+			opts.Port = pinned.Port
+		}
+		resp, err := rpc.InvokeRawTransport(opts, transportV, uuidV, majorV, minorV, pipeV, opnumV, stubBytes)
 		if err != nil {
 			return "", nil, err
 		}

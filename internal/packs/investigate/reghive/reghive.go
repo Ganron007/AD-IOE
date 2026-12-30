@@ -24,6 +24,11 @@ import (
 
 // Run executes the adioe-reghive CLI.
 func Run(args []string, stdout, stderr io.Writer) int {
+	rest, ok := cli.PrepareGlobalArgs(args, stderr)
+	if !ok {
+		return cli.ExitUsage
+	}
+	args = rest
 	if len(args) == 0 {
 		usage(stderr)
 		return cli.ExitUsage
@@ -84,7 +89,7 @@ Usage:
   adioe-reghive logs --log <file> [--out <hive>] <hive>  Replay transaction logs
 
 Common flags: --log <file> (repeatable), --json, -o/--output <file>.
-triage flags: -w/--workspace <dir>, --format md|html|json|csv.
+triage flags: -w/--workspace <dir>, --format md|html|json|yaml|csv.
 
 Exit codes: 0 ok, 1 error, 2 usage, 4 verification failed.
 `)
@@ -114,12 +119,12 @@ func localArtifactID(hivePath string) string {
 }
 
 func runTriage(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSet("triage", "usage: adioe-reghive triage [--log <file>]... [-w <workspace>] [--format md|html|json|csv] [-o <file>] <hive>...", stderr)
+	fs := newFlagSet("triage", "usage: adioe-reghive triage [--log <file>]... [-w <workspace>] [--format md|html|json|yaml|csv] [-o <file>] <hive>...", stderr)
 	var logs cli.StringList
 	fs.Var(&logs, "log", "transaction log file (repeatable)")
 	workspaceDir := fs.String("workspace", "", "workspace directory")
 	fs.StringVar(workspaceDir, "w", "", "workspace directory (alias)")
-	format := fs.String("format", "md", "report format: md, html, json, csv")
+	format := fs.String("format", "md", "report format: md, html, json, yaml, csv")
 	output := fs.String("output", "", "write report to file")
 	fs.StringVar(output, "o", "", "write report to file (alias)")
 	if err := cli.ParseInterspersed(fs, args); err != nil {
@@ -131,9 +136,9 @@ func runTriage(args []string, stdout, stderr io.Writer) int {
 	}
 	formatLower := strings.ToLower(strings.TrimSpace(*format))
 	switch formatLower {
-	case "md", "markdown", "html", "json", "csv":
+	case "md", "markdown", "html", "json", "yaml", "yml", "csv":
 	default:
-		fmt.Fprintf(stderr, "error: invalid format %q\n", *format)
+		fmt.Fprintf(stderr, "error: invalid format %q (valid: md, html, json, yaml, csv)\n", *format)
 		return cli.ExitUsage
 	}
 
@@ -207,11 +212,11 @@ func runTriage(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintf(stderr, "error: write output: %v\n", err)
 				return cli.ExitError
 			}
-			fmt.Fprintf(stdout, "report written to %s (%d findings)\n", *output, len(findings))
-			return cli.ExitOK
+			cli.Statusf(stdout, "report written to %s (%d findings)\n", *output, len(findings))
+			return cli.FindingsExitCode(findings)
 		}
 		_, _ = stdout.Write(rendered)
-		return cli.ExitOK
+		return cli.FindingsExitCode(findings)
 	}
 
 	data := report.Data{
@@ -230,11 +235,11 @@ func runTriage(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "error: write output: %v\n", err)
 			return cli.ExitError
 		}
-		fmt.Fprintf(stdout, "report written to %s (%d findings)\n", *output, len(findings))
-		return cli.ExitOK
+		cli.Statusf(stdout, "report written to %s (%d findings)\n", *output, len(findings))
+		return cli.FindingsExitCode(findings)
 	}
 	_, _ = stdout.Write(rendered)
-	return cli.ExitOK
+	return cli.FindingsExitCode(findings)
 }
 
 func loadEntities(hive string, logs []string) ([]model.Entity, string, error) {

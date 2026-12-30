@@ -21,6 +21,11 @@ import (
 // Run executes the adioe-workspace command line and returns the process exit
 // code. Flags must precede the positional workspace directory argument.
 func Run(args []string, stdout, stderr io.Writer) int {
+	rest, ok := cli.PrepareGlobalArgs(args, stderr)
+	if !ok {
+		return cli.ExitUsage
+	}
+	args = rest
 	if len(args) == 0 {
 		usage(stderr)
 		return cli.ExitUsage
@@ -54,7 +59,7 @@ Usage:
   adioe-workspace init [flags] <dir>     Create a new workspace (<dir>.adioe)
   adioe-workspace info [--json] <dir>    Show workspace metadata and counts
   adioe-workspace verify [--json] <dir>  Verify manifest hashes, audit chain and store
-  adioe-workspace report [flags] <dir>   Render a workspace report (md, html, json, csv)
+  adioe-workspace report [flags] <dir>   Render a workspace report (md, html, json, yaml, csv)
   adioe-workspace version                Print version
 
 init flags:
@@ -373,8 +378,8 @@ func runVerify(args []string, stdout, stderr io.Writer) int {
 }
 
 func runReport(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSet("report", "usage: adioe-workspace report [--format md|html|json|csv] [--output <file>] <dir>", stderr)
-	format := fs.String("format", "md", "output format: md, html, json or csv")
+	fs := newFlagSet("report", "usage: adioe-workspace report [--format md|html|json|yaml|csv] [--output <file>] <dir>", stderr)
+	format := fs.String("format", "md", "output format: md, html, json, yaml or csv")
 	output := fs.String("output", "", "write report to file instead of stdout")
 	fs.StringVar(output, "o", "", "write report to file (alias of --output)")
 	if err := cli.ParseInterspersed(fs, args); err != nil {
@@ -385,10 +390,20 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 		return cli.ExitUsage
 	}
 	normalizedFormat := strings.ToLower(strings.TrimSpace(*format))
+	active := cli.ActiveGlobal()
+	if f := active.EffectiveFormat(); f != "" {
+		normalizedFormat = f
+	}
+	if normalizedFormat == "yml" {
+		normalizedFormat = "yaml"
+	}
+	if normalizedFormat == "markdown" {
+		normalizedFormat = "md"
+	}
 	switch normalizedFormat {
-	case "json", "md", "markdown", "html", "csv":
+	case "json", "md", "html", "yaml", "csv":
 	default:
-		fmt.Fprintf(stderr, "error: invalid format %q (valid: md, html, json, csv)\n", *format)
+		fmt.Fprintf(stderr, "error: invalid format %q (valid: md, html, json, yaml, csv)\n", *format)
 		return cli.ExitUsage
 	}
 	w, err := corews.Open(fs.Arg(0))
@@ -411,9 +426,9 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "error: write report: %v\n", err)
 			return cli.ExitError
 		}
-		fmt.Fprintf(stdout, "report written to %s\n", *output)
-		return cli.ExitOK
+		cli.Statusf(stdout, "report written to %s\n", *output)
+		return cli.FindingsExitCode(data.Findings)
 	}
 	_, _ = stdout.Write(rendered)
-	return cli.ExitOK
+	return cli.FindingsExitCode(data.Findings)
 }

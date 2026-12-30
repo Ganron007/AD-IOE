@@ -43,10 +43,10 @@ func (k Kind) Valid() bool { return k == KindCase || k == KindEngagement }
 
 // Scope is the engagement or investigation scope stored in workspace.json.
 type Scope struct {
-	Domains      []string `json:"domains,omitempty"`
-	Hosts        []string `json:"hosts,omitempty"`
-	ExcludeHosts []string `json:"exclude_hosts,omitempty"`
-	Ports        []string `json:"ports,omitempty"`
+	Domains      []string `json:"domains,omitempty" yaml:"domains,omitempty"`
+	Hosts        []string `json:"hosts,omitempty" yaml:"hosts,omitempty"`
+	ExcludeHosts []string `json:"exclude_hosts,omitempty" yaml:"exclude_hosts,omitempty"`
+	Ports        []string `json:"ports,omitempty" yaml:"ports,omitempty"`
 }
 
 // IsEmpty reports whether the scope contains no allowed domains or hosts.

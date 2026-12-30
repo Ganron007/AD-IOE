@@ -459,6 +459,21 @@ func TestTriageAndWorkspaceAndExportSecrets(t *testing.T) {
 	}
 }
 
+func TestTriageYAMLAndFailOn(t *testing.T) {
+	dir, _, _, _ := writeEvidence(t)
+	code, out, errOut := run(t, "triage", "--format", "yaml", dir)
+	if code != cli.ExitOK || !strings.Contains(out, "findings:") || !strings.Contains(out, "rule_id:") {
+		t.Fatalf("yaml triage exit=%d out=%q err=%q", code, out, errOut)
+	}
+	code, _, errOut = run(t, "triage", "--format", "json", "--fail-on", "medium", dir)
+	if code != cli.ExitFindingsThreshold {
+		t.Fatalf("fail-on medium exit=%d want %d err=%q", code, cli.ExitFindingsThreshold, errOut)
+	}
+	if code, _, _ := run(t, "triage", "--fail-on", "bogus", dir); code != cli.ExitUsage {
+		t.Fatalf("invalid fail-on exit=%d want 2", code)
+	}
+}
+
 func TestUsageErrors(t *testing.T) {
 	if code, _, _ := run(t); code != cli.ExitUsage {
 		t.Fatalf("no args exit=%d", code)

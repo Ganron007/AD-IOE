@@ -29,7 +29,7 @@ Every binary accepts `--help` / `version`. Exit codes:
 | 2 | Usage or argument error |
 | 3 | Policy / authorization / scope denial |
 | 4 | Workspace verification failure |
-| 10 | Findings threshold (`--fail-on`; library support exists, CLI wiring pending) |
+| 10 | Findings threshold (`--fail-on`; wired to findings/report commands in `adforensics`, `reghive`, `adsnap`, `capscope`, and `workspace report`) |
 
 ---
 
@@ -78,7 +78,7 @@ adioe-workspace verify .\case01.adioe
 adioe-workspace report .\case01.adioe --format md -o .\case01.adioe\reports\report.md
 ```
 
-Report formats: Markdown, HTML, JSON, CSV. YAML is not yet implemented.
+Report formats: Markdown, HTML, JSON, YAML (`yaml`/`yml`), and CSV. SARIF 2.1.0 is Post-1.0. Global flags (`--debug`, `--quiet`, `--no-color`, `--save-secrets`, `--fail-on`) are accepted by every binary; `--save-secrets` stores explicit secret exports in the AES-256-GCM/Argon2id `vault.bin` (v2 header) using a hidden terminal passphrase prompt, and default capture output omits crackable Hashcat lines unless `--export-hashes` is passed.
 
 ---
 
@@ -164,8 +164,12 @@ no target I/O**. Live execution reauthorizes, resolves and pins endpoints.
   Manticore's default SASL sealing.
 - Explicit secret exports and sensitive outputs use shared atomic `0600` helpers (`0700` dirs) on
   POSIX; Windows requires NTFS ACLs.
-- The vault package (Argon2id + AES-256-GCM) is implemented and tested but `--save-secrets` is not yet
-  wired through every CLI.
+- `--save-secrets` is wired to vault v2 (`ADIOEV2`, AAD-authenticated Argon2id parameters, v1 decrypt
+  compatibility, atomic `0600` writes) for explicit secret-producing commands; passphrases are prompted
+  only via hidden terminal input and are never stored.
+- Capture analysis uses Manticore SMB2/DCE-RPC/SPNEGO-NTLM/Kerberos decoders; decoy/listener Hashcat
+  `5500`/`5600` lines are off by default and require `--export-hashes` (relay exports to an atomic
+  `0600` file).
 
 ---
 
@@ -179,9 +183,9 @@ no target I/O**. Live execution reauthorizes, resolves and pins endpoints.
 - Scope redirects/referrals and secondary bind addresses beyond explicit endpoints remain backlog.
 - Workspace verification does not yet have a signed external checkpoint; audit suffix truncation
   or semantically valid database rewrites are not detected.
-- Report YAML, global `--fail-on`/vault/debug flags, deeper ADCS fields, some activity detections,
-  and vendored ESE hardening remain open limitations; see [`SECURITY.md`](SECURITY.md) for the
-  current hardening and post-1.0 backlog.
+- SARIF 2.1.0 reports, full incremental capture streaming, deeper ADCS/AD producer fields, some
+  activity-detection producers, and vendored ESE hardening remain open limitations; see
+  [`SECURITY.md`](SECURITY.md) for the current hardening and post-1.0 backlog.
 
 ---
 

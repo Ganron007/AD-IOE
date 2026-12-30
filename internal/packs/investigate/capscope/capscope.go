@@ -20,6 +20,11 @@ import (
 )
 
 func Run(args []string, stdout, stderr io.Writer) int {
+	rest, ok := cli.PrepareGlobalArgs(args, stderr)
+	if !ok {
+		return cli.ExitUsage
+	}
+	args = rest
 	if len(args) == 0 {
 		usage(stderr)
 		return cli.ExitUsage
@@ -59,7 +64,7 @@ Usage:
   adioe-capscope events    -w <workspace> [--json]
   adioe-capscope timeline  -w <workspace> [--json]
   adioe-capscope find      -w <workspace> [--protocol <p>] [--type <t>] [--contains <text>] [--json]
-  adioe-capscope report    -w <workspace> [--format md|html|json|csv] [-o <file>]
+  adioe-capscope report    -w <workspace> [--format md|html|json|yaml|csv] [-o <file>]
   adioe-capscope version
 
 Exit codes: 0 ok, 1 error, 2 usage, 4 verification failed.
@@ -151,7 +156,7 @@ func runIngest(args []string, stdout, stderr io.Writer) int {
 	} else {
 		fmt.Fprintf(stdout, "ingested %s: %d streams, %d events, %d findings\n", fs.Arg(0), len(streams), len(events), len(findings))
 	}
-	return cli.ExitOK
+	return cli.FindingsExitCode(findings)
 }
 
 func saveSnapshot(w *corews.Workspace, snapID string, entities []model.Entity, now time.Time) ([]model.Finding, error) {
@@ -280,7 +285,7 @@ func runFind(args []string, stdout, stderr io.Writer) int {
 }
 
 func runReport(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSet("report", "usage: adioe-capscope report -w <workspace> [--format md|html|json|csv] [-o <file>]", stderr)
+	fs := newFlagSet("report", "usage: adioe-capscope report -w <workspace> [--format md|html|json|yaml|csv] [-o <file>]", stderr)
 	var wsDir string
 	workspaceFlag(fs, &wsDir)
 	format := fs.String("format", "md", "report format")
@@ -303,7 +308,20 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return cli.ExitError
 	}
-	rendered, err := report.Render(*format, data)
+	normalized := strings.ToLower(strings.TrimSpace(*format))
+	if normalized == "yml" {
+		normalized = "yaml"
+	}
+	if normalized == "markdown" {
+		normalized = "md"
+	}
+	switch normalized {
+	case "md", "html", "json", "yaml", "csv":
+	default:
+		fmt.Fprintf(stderr, "error: invalid format %q (valid: md, html, json, yaml, csv)\n", *format)
+		return cli.ExitUsage
+	}
+	rendered, err := report.Render(normalized, data)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return cli.ExitError
@@ -313,10 +331,10 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "error: %v\n", err)
 			return cli.ExitError
 		}
-		return cli.ExitOK
+		return cli.FindingsExitCode(data.Findings)
 	}
 	_, _ = stdout.Write(rendered)
-	return cli.ExitOK
+	return cli.FindingsExitCode(data.Findings)
 }
 
 func entityTime(e model.Entity) time.Time {

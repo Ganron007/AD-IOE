@@ -61,6 +61,22 @@ func TestDecoyConfigAndDryRun(t *testing.T) {
 	}
 }
 
+func TestDecoyExportHashesAndGlobalFlagsDryRun(t *testing.T) {
+	dir := t.TempDir()
+	valid := filepath.Join(dir, "decoy.yaml")
+	data := []byte("server_name: DECOY\ndomain_name: LAB\nsmb:\n  enabled: true\n  addr: 127.0.0.1:0\n  shares:\n    Public:\n      readme.txt: decoy\n")
+	if err := os.WriteFile(valid, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ws := engagementWS(t)
+	if code, _, errOut := run(t, "serve", "-w", ws.Path(), "--authorized", "--dry-run", "--export-hashes", "--config", valid); code != cli.ExitOK {
+		t.Fatalf("dry-run --export-hashes exit=%d err=%q", code, errOut)
+	}
+	if code, _, errOut := run(t, "serve", "-w", ws.Path(), "--authorized", "--dry-run", "--config", valid, "--debug", "--quiet", "--no-color"); code != cli.ExitOK {
+		t.Fatalf("dry-run global flags exit=%d err=%q", code, errOut)
+	}
+}
+
 func TestDecoyRequiresLLMNRBindAddressAndNames(t *testing.T) {
 	dir := t.TempDir()
 	for name, cfg := range map[string]string{

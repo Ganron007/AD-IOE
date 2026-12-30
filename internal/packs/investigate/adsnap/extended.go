@@ -635,7 +635,7 @@ func runReplication(args []string, stdout, stderr io.Writer) int {
 }
 
 func runReport(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSet("report", "usage: adioe-adsnap report -w <workspace> [--format md|html|json|csv] [-o <file>]", stderr)
+	fs := newFlagSet("report", "usage: adioe-adsnap report -w <workspace> [--format md|html|json|yaml|csv] [-o <file>]", stderr)
 	wsDir := fs.String("workspace", "", "workspace directory")
 	fs.StringVar(wsDir, "w", "", "workspace directory (alias)")
 	format := fs.String("format", "md", "report format")

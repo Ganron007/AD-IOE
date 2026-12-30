@@ -17,6 +17,11 @@ import (
 )
 
 func Run(args []string, stdout, stderr io.Writer) int {
+	rest, ok := cli.PrepareGlobalArgs(args, stderr)
+	if !ok {
+		return cli.ExitUsage
+	}
+	args = rest
 	if len(args) == 0 {
 		usage(stderr)
 		return cli.ExitUsage
@@ -238,6 +243,7 @@ func runExec(args []string, stdout, stderr io.Writer) int {
 	target := fs.String("target", "", "target host")
 	name := fs.String("name", "", "service name or task path")
 	command := fs.String("command", "", "command to execute")
+	cleanup := fs.Bool("cleanup", true, "remove the temporary service after scmr execution")
 	port := fs.Int("port", 0, "SMB port")
 	if err := cli.ParseInterspersed(fs, args); err != nil {
 		return cli.ExitUsage
@@ -280,7 +286,7 @@ func runExec(args []string, stdout, stderr io.Writer) int {
 			err error
 		)
 		if m == "scmr" {
-			msg, err = rpc.ServiceExec(opts, nameV, cmdV)
+			msg, err = rpc.ServiceExecWithOptions(opts, nameV, cmdV, *cleanup)
 		} else {
 			msg, err = rpc.TaskExec(opts, nameV, cmdV)
 		}

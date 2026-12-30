@@ -90,6 +90,27 @@ func TestSaveSnapshotAuditAndDiff(t *testing.T) {
 	}
 }
 
+func TestAuditYAMLAndFailOnThreshold(t *testing.T) {
+	now := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	w := testWS(t, "failon", corews.Scope{Hosts: []string{"dc01.lab.local"}})
+	artifact := corews.Artifact{ArtifactID: "art-test", Kind: "ldap_snapshot", SHA256: strings.Repeat("a", 64)}
+	if err := w.AppendArtifact(&artifact); err != nil {
+		t.Fatal(err)
+	}
+	entities := []model.Entity{accountEntity("S-1-5-21-1-2-3-1001", "svc_sql", []string{"MSSQLSvc/sql.lab.local:1433"}, true)}
+	if _, err := SaveSnapshot(w, "snap-a", "ldap_snapshot", "dc01.lab.local", entities, now); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := run(t, "audit", "-w", w.Path(), "--format", "yaml", "--fail-on", "high")
+	if code != cli.ExitFindingsThreshold || !strings.Contains(out, "rule_id: AD-EXP-001") {
+		t.Fatalf("yaml fail-on audit exit=%d out=%q err=%q", code, out, errOut)
+	}
+	code, out, errOut = run(t, "report", "-w", w.Path(), "--format", "yaml")
+	if code != cli.ExitOK || !strings.Contains(out, "rule_id: AD-EXP-001") {
+		t.Fatalf("yaml report exit=%d out=%q err=%q", code, out, errOut)
+	}
+}
+
 func TestSnapshotGateAndUsage(t *testing.T) {
 	scopeWS := testWS(t, "scoped", corews.Scope{Hosts: []string{"dc01.lab.local"}})
 	// Out of scope target → policy denied (exit 3) before any network I/O.

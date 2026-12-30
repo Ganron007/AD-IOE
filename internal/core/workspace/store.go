@@ -118,12 +118,12 @@ type Store struct {
 
 // Counts holds row counts used by info and report commands.
 type Counts struct {
-	Entities       int `json:"entities"`
-	Relations      int `json:"relations"`
-	Snapshots      int `json:"snapshots"`
-	Findings       int `json:"findings"`
-	Actions        int `json:"actions"`
-	TimelineEvents int `json:"timeline_events"`
+	Entities       int `json:"entities" yaml:"entities"`
+	Relations      int `json:"relations" yaml:"relations"`
+	Snapshots      int `json:"snapshots" yaml:"snapshots"`
+	Findings       int `json:"findings" yaml:"findings"`
+	Actions        int `json:"actions" yaml:"actions"`
+	TimelineEvents int `json:"timeline_events" yaml:"timeline_events"`
 }
 
 // OpenStore opens (creating if needed) the SQLite store at dbPath and applies

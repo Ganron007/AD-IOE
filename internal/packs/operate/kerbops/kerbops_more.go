@@ -36,7 +36,11 @@ func runU2U(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			return "", nil, err
 		}
-		return msg, []string{c.out}, nil
+		vaultArtifacts, verr := saveKerbopsSecretFile(w, "kerbops/u2u", c.out, stderr)
+		if verr != nil {
+			return "", nil, verr
+		}
+		return msg, append([]string{c.out}, vaultArtifacts...), nil
 	})
 }
 
@@ -64,7 +68,11 @@ func runForward(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			return "", nil, err
 		}
-		return msg, []string{c.out}, nil
+		vaultArtifacts, verr := saveKerbopsSecretFile(w, "kerbops/forward", c.out, stderr)
+		if verr != nil {
+			return "", nil, verr
+		}
+		return msg, append([]string{c.out}, vaultArtifacts...), nil
 	})
 }
 
@@ -92,7 +100,11 @@ func runProxy(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			return "", nil, err
 		}
-		return msg, []string{c.out}, nil
+		vaultArtifacts, verr := saveKerbopsSecretFile(w, "kerbops/proxy", c.out, stderr)
+		if verr != nil {
+			return "", nil, verr
+		}
+		return msg, append([]string{c.out}, vaultArtifacts...), nil
 	})
 }
 
@@ -119,6 +131,10 @@ func runUnPAC(args []string, stdout, stderr io.Writer) int {
 			return "", nil, err
 		}
 		fmt.Fprintln(stdout, hashes)
-		return "UnPAC-the-hash completed (hashes printed to stdout)", nil, nil
+		vaultArtifacts, verr := saveKerbopsSecret(w, "kerbops/unpac", []byte(hashes+"\n"), stderr)
+		if verr != nil {
+			return "", nil, verr
+		}
+		return "UnPAC-the-hash completed (hashes printed to stdout)", vaultArtifacts, nil
 	})
 }

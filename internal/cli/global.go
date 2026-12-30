@@ -3,7 +3,10 @@ package cli
 import (
 	"flag"
 	"fmt"
+	"io"
+	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/Ganron007/AD-IOE/internal/core/model"
 )
@@ -84,6 +87,140 @@ func (g *GlobalFlags) FindingsThreshold(findings []model.Finding) (bool, error) 
 		}
 	}
 	return false, nil
+}
+
+var (
+	activeGlobalMu sync.RWMutex
+	activeGlobal   GlobalFlags
+)
+
+// SetActiveGlobal records the process-wide global flags parsed by a binary's
+// Run entry point. ADIOE binaries execute one command per process; the lock
+// keeps concurrent callback reads safe.
+func SetActiveGlobal(g GlobalFlags) {
+	activeGlobalMu.Lock()
+	activeGlobal = g
+	activeGlobalMu.Unlock()
+}
+
+// ActiveGlobal returns the global flags for the current invocation.
+func ActiveGlobal() GlobalFlags {
+	activeGlobalMu.RLock()
+	defer activeGlobalMu.RUnlock()
+	return activeGlobal
+}
+
+// ExtractGlobalFlags removes the global diagnostic/secrets/findings flags
+// (--debug, --quiet, --no-color, --save-secrets, --fail-on) from args wherever
+// they appear and returns the remaining command arguments. It lets every
+// binary honor the shared cli.GlobalFlags contract without colliding with
+// command-local flags such as kerbops --format hashcat|john. A literal "--"
+// ends global extraction.
+func ExtractGlobalFlags(args []string) (GlobalFlags, []string, error) {
+	g := GlobalFlags{}
+	rest := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			rest = append(rest, args[i:]...)
+			break
+		}
+		if len(arg) < 2 || arg[0] != '-' {
+			rest = append(rest, arg)
+			continue
+		}
+		trimmed := strings.TrimPrefix(arg, "-")
+		trimmed = strings.TrimPrefix(trimmed, "-")
+		name, value, hasValue := strings.Cut(trimmed, "=")
+		var target *bool
+		switch name {
+		case "debug":
+			target = &g.Debug
+		case "quiet":
+			target = &g.Quiet
+		case "no-color":
+			target = &g.NoColor
+		case "save-secrets":
+			target = &g.SaveSecrets
+		case "fail-on":
+			if !hasValue {
+				if i+1 >= len(args) {
+					return GlobalFlags{}, nil, fmt.Errorf("--fail-on requires a severity value")
+				}
+				i++
+				value = args[i]
+			}
+			g.FailOn = strings.TrimSpace(value)
+			continue
+		default:
+			rest = append(rest, arg)
+			continue
+		}
+		if hasValue {
+			parsed, err := strconv.ParseBool(value)
+			if err != nil {
+				return GlobalFlags{}, nil, fmt.Errorf("--%s: invalid boolean %q", name, value)
+			}
+			*target = parsed
+		} else {
+			*target = true
+		}
+	}
+	if err := g.Validate(); err != nil {
+		return GlobalFlags{}, nil, err
+	}
+	return g, rest, nil
+}
+
+// PrepareGlobalArgs extracts global flags for a binary's Run entry point,
+// stores them as the active global flags, and returns the remaining command
+// arguments. On error it writes a concise message to stderr and returns false.
+func PrepareGlobalArgs(args []string, stderr io.Writer) ([]string, bool) {
+	g, rest, err := ExtractGlobalFlags(args)
+	if err != nil {
+		if stderr != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
+		}
+		return nil, false
+	}
+	SetActiveGlobal(g)
+	if g.Debug && stderr != nil {
+		fmt.Fprintf(stderr, "debug: globals debug=%t quiet=%t no-color=%t save-secrets=%t fail-on=%q\n", g.Debug, g.Quiet, g.NoColor, g.SaveSecrets, g.FailOn)
+	}
+	return rest, true
+}
+
+// Quiet reports whether non-error status output is suppressed.
+func Quiet() bool { return ActiveGlobal().Quiet }
+
+// Debug reports whether diagnostic output is enabled.
+func Debug() bool { return ActiveGlobal().Debug }
+
+// Statusf writes a non-error status line unless --quiet is active.
+func Statusf(w io.Writer, format string, args ...any) {
+	if Quiet() || w == nil {
+		return
+	}
+	fmt.Fprintf(w, format, args...)
+}
+
+// Debugf writes a diagnostic line when --debug is active.
+func Debugf(w io.Writer, format string, args ...any) {
+	if !Debug() || w == nil {
+		return
+	}
+	fmt.Fprintf(w, "debug: "+format+"\n", args...)
+}
+
+// FindingsExitCode returns ExitFindingsThreshold when the active --fail-on
+// threshold matches findings, otherwise ExitOK.
+func FindingsExitCode(findings []model.Finding) int {
+	g := ActiveGlobal()
+	hit, err := g.FindingsThreshold(findings)
+	if err != nil || !hit {
+		return ExitOK
+	}
+	return ExitFindingsThreshold
 }
 
 // ParseInterspersed parses flags before or after positional arguments. The Go

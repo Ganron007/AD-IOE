@@ -13,7 +13,7 @@ import (
 // Packet is one captured link-layer frame.
 type Packet struct {
 	Timestamp time.Time
-	LinkType  uint8
+	LinkType  uint32
 	Data      []byte
 }
 
@@ -56,12 +56,7 @@ func parsePCAPWithLimits(data []byte, limits Limits) ([]Packet, error) {
 	case 0x0a0d0d0a:
 		packets, err = parsePCAPNG(data, limits)
 	default:
-		// Classic PCAP magic is byte-order dependent; check big-endian view.
-		if binary.BigEndian.Uint32(data[:4]) == 0xa1b2c3d4 {
-			packets, err = parseClassicPCAP(data, limits)
-		} else {
-			return nil, fmt.Errorf("capture: unrecognized PCAP/PCAPNG magic")
-		}
+		return nil, fmt.Errorf("capture: unrecognized PCAP/PCAPNG magic")
 	}
 	if err != nil {
 		return nil, err
@@ -92,7 +87,7 @@ func parseClassicPCAP(data []byte, limits Limits) ([]Packet, error) {
 	default:
 		return nil, fmt.Errorf("capture: invalid PCAP magic")
 	}
-	linkType := uint8(order.Uint32(data[20:24]) & 0xff)
+	linkType := order.Uint32(data[20:24])
 	var out []Packet
 	for off := 24; off < len(data); {
 		if off+16 > len(data) {
@@ -157,7 +152,7 @@ func parsePCAPNG(data []byte, limits Limits) ([]Packet, error) {
 			if len(body) < 8 {
 				return nil, fmt.Errorf("capture: truncated PCAPNG IDB")
 			}
-			interfaces = append(interfaces, pcapngInterface{LinkType: uint8(order.Uint16(body[0:2]) & 0xff), SnapLen: order.Uint32(body[4:8])})
+			interfaces = append(interfaces, pcapngInterface{LinkType: uint32(order.Uint16(body[0:2])), SnapLen: order.Uint32(body[4:8])})
 		case 0x00000006: // Enhanced Packet Block
 			if len(body) < 20 {
 				return nil, fmt.Errorf("capture: truncated PCAPNG EPB")
@@ -168,7 +163,7 @@ func parsePCAPNG(data []byte, limits Limits) ([]Packet, error) {
 			if uint64(20)+uint64(captured) > uint64(len(body)) {
 				return nil, fmt.Errorf("capture: truncated PCAPNG packet data")
 			}
-			link := uint8(1)
+			link := uint32(1)
 			if int(ifaceID) < len(interfaces) {
 				link = interfaces[ifaceID].LinkType
 			}
@@ -199,7 +194,7 @@ func parsePCAPNG(data []byte, limits Limits) ([]Packet, error) {
 }
 
 type pcapngInterface struct {
-	LinkType uint8
+	LinkType uint32
 	SnapLen  uint32
 }
 

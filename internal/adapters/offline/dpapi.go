@@ -16,8 +16,9 @@ import (
 	"hash"
 	"unicode/utf16"
 
-	"golang.org/x/crypto/md4"
 	"golang.org/x/crypto/pbkdf2"
+
+	manticoremd4 "github.com/TheManticoreProject/Manticore/crypto/md4"
 )
 
 const (
@@ -176,10 +177,9 @@ func DecryptMasterKeyWithPassword(raw []byte, password, sid string) ([]byte, err
 	}
 	utfPass := encodeUTF16LE(password)
 	sha := sha1.Sum(utfPass)
-	ntHash := md4.New()
-	_, _ = ntHash.Write(utfPass)
-	nt := ntHash.Sum(nil)
-	keys := [][]byte{deriveUserKey(sha[:], sid), deriveUserKey(nt[:], sid)}
+	ntSum := manticoremd4.Sum(utfPass)
+	nt := ntSum[:]
+	keys := [][]byte{deriveUserKey(sha[:], sid), deriveUserKey(nt, sid)}
 	// Protected Users derivation (PBKDF2-SHA512).
 	tmp := pbkdf2.Key(nt[:], []byte(sid), 10000, 32, sha512.New)
 	tmp2 := pbkdf2.Key(tmp, []byte(sid), 1, 16, sha512.New)

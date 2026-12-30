@@ -92,6 +92,19 @@ func TestBuildAndRender(t *testing.T) {
 	if !strings.Contains(csvStr, "rule_id,title,severity") || !strings.Contains(csvStr, "AD-EXP-001") {
 		t.Fatalf("unexpected csv: %s", csvStr)
 	}
+	yamlOut, err := Render("yaml", d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	yamlStr := string(yamlOut)
+	for _, want := range []string{"rule_id: AD-EXP-001", "workspace_id:", "generated_at:", "findings:"} {
+		if !strings.Contains(yamlStr, want) {
+			t.Errorf("yaml missing %q:\n%s", want, yamlStr)
+		}
+	}
+	if _, err := Render("yml", d); err != nil {
+		t.Fatalf("yml alias: %v", err)
+	}
 	if _, err := Render("xml", d); err == nil {
 		t.Fatal("invalid format must error")
 	}

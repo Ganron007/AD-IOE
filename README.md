@@ -227,16 +227,16 @@ case01.adioe/
 ├── audit.jsonl        # Hash-chained action ledger (started/final records)
 ├── workspace.db       # SQLite store: snapshots, entities, relations, findings, timeline
 ├── raw/               # Content-addressed ingested evidence
-├── reports/           # Markdown / HTML / JSON / CSV reports
+├── reports/           # Markdown / HTML / JSON / YAML / CSV reports
 ├── exports/           # Explicit secret exports (0600, never automatic)
-└── vault.bin          # Optional Argon2id + AES-256-GCM secret vault
+└── vault.bin          # Optional ADIOEV2 Argon2id + AES-256-GCM secret vault
 ```
 
 - **Read-only by construction** — investigator binaries cannot reach mutating adapter packages.
 - **Fail-closed policy** — engagement workspace, bounded authorization, target scope, `--authorized`, and flag-only `--confirm` for destructive capabilities.
 - **Resolved & pinned targets** — live authorization resolves A/AAAA records, applies exclusions to every address, enforces scoped ports, and dials pinned endpoints across `netenum`, `winops`, `adops`, `kerbops`, `adcsops`, relay/poison/decoy listeners, and `adsnap` plain/Kerberos LDAP. *(Verified LDAPS/StartTLS validates resolved addresses at authorization time but dials by logical hostname pending upstream Manticore support.)*
-- **Auditable execution** — a `started` record is committed before any target-side effect and finalized with duration and artifacts on success or error.
-- **Secret-aware by default** — no secrets in reports, manifests, or audit logs; private keys and exports use atomic `0600` helpers (`0700` dirs); KeyCredentialLink private material is rejected.
+- **Auditable execution** — a `started` record is committed before any target-side effect and finalized with duration, artifacts, and pinned endpoints on success/error/panic.
+- **Secret-aware by default** — no secrets in reports, manifests, or audit logs; private keys and exports use atomic `0600` helpers (`0700` dirs); KeyCredentialLink private material is rejected; `--save-secrets` uses vault v2 with a hidden passphrase prompt; Hashcat capture exports are default-off behind `--export-hashes`.
 - **Offline unit tests** — default tests use synthetic fixtures and fake transports only; live tests are environment-gated.
 
 The workspace is an evidence container, not an encrypted enclave. Protect it with OS permissions (NTFS ACLs on Windows). See [`docs/SECURITY.md`](docs/SECURITY.md) for the full threat model and known limitations.
@@ -294,7 +294,7 @@ AD-IOE/
       <td><code>go build ./...</code>, <code>go build ./cmd/...</code>, <code>go vet ./...</code> (<code>CGO_ENABLED=0</code>), full &amp; shuffled unit tests</td>
     </tr>
     <tr>
-      <td>Race tests for core workspace, policy, and CLI packages</td>
+      <td>Race tests for core, CLI, operate/emulate packs, SMB/naming/capture adapters</td>
     </tr>
     <tr>
       <td>Cross-builds for Linux/amd64, Darwin/arm64, and Windows/arm64</td>

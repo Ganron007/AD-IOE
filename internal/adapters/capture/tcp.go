@@ -156,18 +156,31 @@ func joinSegmentsTimed(segments []tcpSegment, maxStreamBytes int, maxReassembled
 	if len(segments) == 0 {
 		return nil, nil, 0, nil
 	}
-	sort.Slice(segments, func(i, j int) bool { return segments[i].seq < segments[j].seq })
+	sort.Slice(segments, func(i, j int) bool { return int32(segments[i].seq-segments[j].seq) < 0 })
 	start := segments[0].seq
-	end := start
+	// Offsets are computed with modular 32-bit arithmetic relative to start so
+	// sequence wraparound (0xffffffff→0x00000000) reassembles correctly.
+	type segmentOffset struct {
+		seg tcpSegment
+		lo  int64
+		hi  int64
+	}
+	offsetSegments := make([]segmentOffset, 0, len(segments))
+	var size int64
 	for _, s := range segments {
-		if s.end() > end {
-			end = s.end()
+		if len(s.data) == 0 {
+			continue
 		}
+		delta := int64(int32(s.seq - start))
+		if delta < 0 {
+			return nil, nil, len(segments), fmt.Errorf("capture: TCP sequence span overflow")
+		}
+		hi := delta + int64(len(s.data))
+		if hi > size {
+			size = hi
+		}
+		offsetSegments = append(offsetSegments, segmentOffset{seg: s, lo: delta, hi: hi})
 	}
-	if end < start {
-		return nil, nil, len(segments), fmt.Errorf("capture: TCP sequence span overflow")
-	}
-	size := int64(end - start)
 	if size > int64(maxStreamBytes) {
 		return nil, nil, len(segments), &LimitError{Resource: "stream bytes", Limit: int64(maxStreamBytes)}
 	}
@@ -175,13 +188,9 @@ func joinSegmentsTimed(segments []tcpSegment, maxStreamBytes int, maxReassembled
 		return nil, nil, len(segments), &LimitError{Resource: "reassembled bytes", Limit: maxReassembledBytes}
 	}
 	type interval struct{ lo, hi int64 }
-	intervals := make([]interval, 0, len(segments))
-	for _, s := range segments {
-		if len(s.data) == 0 {
-			continue
-		}
-		lo := int64(s.seq - start)
-		hi := lo + int64(len(s.data))
+	intervals := make([]interval, 0, len(offsetSegments))
+	for _, os := range offsetSegments {
+		lo, hi := os.lo, os.hi
 		if hi > size {
 			hi = size
 		}
@@ -210,17 +219,14 @@ func joinSegmentsTimed(segments []tcpSegment, maxStreamBytes int, maxReassembled
 		covered += iv.hi - iv.lo
 	}
 	out := make([]byte, int(size))
-	timed := make([]StreamSegment, 0, len(segments))
-	for _, s := range segments {
-		if len(s.data) == 0 {
-			continue
-		}
-		lo := int64(s.seq - start)
+	timed := make([]StreamSegment, 0, len(offsetSegments))
+	for _, os := range offsetSegments {
+		lo := os.lo
 		if lo >= size {
 			continue
 		}
-		timed = append(timed, StreamSegment{Offset: lo, Length: len(s.data), Timestamp: s.stamp})
-		copy(out[lo:], s.data[:min(int64(len(s.data)), size-lo)])
+		timed = append(timed, StreamSegment{Offset: lo, Length: len(os.seg.data), Timestamp: os.seg.stamp})
+		copy(out[lo:], os.seg.data[:min(int64(len(os.seg.data)), size-lo)])
 	}
 	gaps := int(size - covered)
 	return out, timed, gaps, nil

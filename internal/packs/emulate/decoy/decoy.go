@@ -56,6 +56,11 @@ type Config struct {
 }
 
 func Run(args []string, stdout, stderr io.Writer) int {
+	rest, ok := cli.PrepareGlobalArgs(args, stderr)
+	if !ok {
+		return cli.ExitUsage
+	}
+	args = rest
 	if len(args) == 0 {
 		usage(stderr)
 		return cli.ExitUsage
@@ -86,7 +91,7 @@ func usage(w io.Writer) {
 	fmt.Fprint(w, `adioe-decoy — deception sensor (emulate; engagement workspace required)
 
 Usage:
-  adioe-decoy serve -w <workspace> --authorized --config <file> [--duration <duration>] [--dry-run]
+  adioe-decoy serve -w <workspace> --authorized --config <file> [--duration <duration>] [--export-hashes] [--dry-run]
   adioe-decoy config validate <file>
   adioe-decoy version
 
@@ -184,6 +189,7 @@ func runServe(args []string, stdout, stderr io.Writer) (code int) {
 	dryRun := fs.Bool("dry-run", false, "policy check only")
 	configPath := fs.String("config", "", "YAML configuration")
 	duration := fs.Duration("duration", 0, "run duration (0 = until signal)")
+	exportHashes := fs.Bool("export-hashes", false, "include crackable NTLM hashcat lines (5500/5600) in JSONL output")
 	if err := cli.ParseInterspersed(fs, args); err != nil {
 		return cli.ExitUsage
 	}
@@ -292,7 +298,7 @@ func runServe(args []string, stdout, stderr io.Writer) (code int) {
 	var sensor *smb.Sensor
 	if cfg.SMB.Enabled {
 		sensor, err = smb.StartSensor(smb.SensorOptions{
-			SMB1Addr: "", SMB2Addr: smbAddr, ServerName: cfg.ServerName, DomainName: cfg.DomainName, Shares: cfg.SMB.Shares,
+			SMB1Addr: "", SMB2Addr: smbAddr, ServerName: cfg.ServerName, DomainName: cfg.DomainName, Shares: cfg.SMB.Shares, ExportHashes: *exportHashes,
 			FakeRPC: func() []smb.FakeRPCService {
 				var out []smb.FakeRPCService
 				for _, svc := range cfg.RPCServices {
@@ -330,7 +336,7 @@ func runServe(args []string, stdout, stderr io.Writer) (code int) {
 		listeners = append(listeners, l)
 		defer l.Close()
 	}
-	fmt.Fprintf(stdout, "decoy listeners started on %s\n", target)
+	cli.Statusf(stdout, "decoy listeners started on %s\n", target)
 	cli.WaitDuration(*duration)
 	auditMu.Lock()
 	auditDropped := droppedAudit
@@ -339,13 +345,13 @@ func runServe(args []string, stdout, stderr io.Writer) (code int) {
 	finalResult = "stopped"
 	if auditDropped > 0 {
 		finalResult = fmt.Sprintf("stopped (audit_errors=%d)", auditDropped)
-		fmt.Fprintf(stdout, "decoy listeners stopped (audit_errors=%d)\n", auditDropped)
+		cli.Statusf(stdout, "decoy listeners stopped (audit_errors=%d)\n", auditDropped)
 		if auditErr != nil {
 			fmt.Fprintf(stderr, "error: audit: %v\n", auditErr)
 		}
 		return cli.ExitError
 	}
-	fmt.Fprintln(stdout, "decoy listeners stopped")
+	cli.Statusf(stdout, "decoy listeners stopped\n")
 	return cli.ExitOK
 }
 

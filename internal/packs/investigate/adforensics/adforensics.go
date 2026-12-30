@@ -25,6 +25,11 @@ import (
 
 // Run executes the adioe-adforensics CLI.
 func Run(args []string, stdout, stderr io.Writer) int {
+	rest, ok := cli.PrepareGlobalArgs(args, stderr)
+	if !ok {
+		return cli.ExitUsage
+	}
+	args = rest
 	if len(args) == 0 {
 		usage(stderr)
 		return cli.ExitUsage
@@ -86,11 +91,11 @@ Usage:
   adioe-adforensics keycred list [--json] <snapshot-or-text-file>
   adioe-adforensics dpapi decrypt [flags] <blob-file> --masterkey <file> (--password <pw> --sid <SID> | --nt-hash <hex> --sid <SID> | --backup-key <PEM>)
   adioe-adforensics triage [flags] <evidence-dir | files...>
-  adioe-adforensics audit -w <workspace> [--format md|html|json|csv] [-o <file>]
-  adioe-adforensics report -w <workspace> [--format md|html|json|csv] [-o <file>]
+  adioe-adforensics audit -w <workspace> [--format md|html|json|yaml|csv] [-o <file>]
+  adioe-adforensics report -w <workspace> [--format md|html|json|yaml|csv] [-o <file>]
   adioe-adforensics export-secrets [flags] --out <file> <evidence-dir | files...>
 
-triage flags: --workspace/-w <dir>, --format md|html|json|csv, -o/--output <file>,
+triage flags: --workspace/-w <dir>, --format md|html|json|yaml|csv, -o/--output <file>,
               --system/--sam/--security/--ntds <explicit paths>, --bootkey <hex>.
 
 Commands that print hashes or secrets do so explicitly on stdout; triage/report
@@ -457,7 +462,7 @@ func runTriage(args []string, stdout, stderr io.Writer) int {
 	bootKeyHex := fs.String("bootkey", "", "16-byte boot key hex")
 	workspaceDir := fs.String("workspace", "", "workspace directory")
 	fs.StringVar(workspaceDir, "w", "", "workspace directory (alias)")
-	format := fs.String("format", "md", "report format: md, html, json, csv")
+	format := fs.String("format", "md", "report format: md, html, json, yaml, csv")
 	output := fs.String("output", "", "write report to file")
 	fs.StringVar(output, "o", "", "write report to file (alias)")
 	if err := cli.ParseInterspersed(fs, args); err != nil {
@@ -469,9 +474,9 @@ func runTriage(args []string, stdout, stderr io.Writer) int {
 	}
 	formatLower := strings.ToLower(strings.TrimSpace(*format))
 	switch formatLower {
-	case "md", "markdown", "html", "json", "csv":
+	case "md", "markdown", "html", "json", "yaml", "yml", "csv":
 	default:
-		fmt.Fprintf(stderr, "error: invalid format %q\n", *format)
+		fmt.Fprintf(stderr, "error: invalid format %q (valid: md, html, json, yaml, csv)\n", *format)
 		return cli.ExitUsage
 	}
 	ev, err := discoverEvidence(fs.Args())
@@ -636,11 +641,11 @@ func runTriage(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintf(stderr, "error: write output: %v\n", err)
 				return cli.ExitError
 			}
-			fmt.Fprintf(stdout, "report written to %s (%d findings)\n", *output, len(findings))
-			return cli.ExitOK
+			cli.Statusf(stdout, "report written to %s (%d findings)\n", *output, len(findings))
+			return cli.FindingsExitCode(findings)
 		}
 		_, _ = stdout.Write(rendered)
-		return cli.ExitOK
+		return cli.FindingsExitCode(findings)
 	}
 	data := report.Data{
 		GeneratedAt: time.Now().UTC(),
@@ -658,11 +663,11 @@ func runTriage(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "error: write output: %v\n", err)
 			return cli.ExitError
 		}
-		fmt.Fprintf(stdout, "report written to %s (%d findings)\n", *output, len(findings))
-		return cli.ExitOK
+		cli.Statusf(stdout, "report written to %s (%d findings)\n", *output, len(findings))
+		return cli.FindingsExitCode(findings)
 	}
 	_, _ = stdout.Write(rendered)
-	return cli.ExitOK
+	return cli.FindingsExitCode(findings)
 }
 
 func runExportSecrets(args []string, stdout, stderr io.Writer) int {
@@ -681,6 +686,10 @@ func runExportSecrets(args []string, stdout, stderr io.Writer) int {
 	}
 	if strings.TrimSpace(*outPath) == "" {
 		fmt.Fprintln(stderr, "error: --out <file> is required")
+		return cli.ExitUsage
+	}
+	if cli.ActiveGlobal().SaveSecrets && strings.TrimSpace(*workspaceDir) == "" {
+		fmt.Fprintln(stderr, "error: --save-secrets requires -w/--workspace")
 		return cli.ExitUsage
 	}
 	ev, err := discoverEvidence(fs.Args())
@@ -751,23 +760,39 @@ func runExportSecrets(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "error: chmod secrets: %v\n", err)
 		return cli.ExitError
 	}
+	var vaultPath string
 	if *workspaceDir != "" {
 		w, werr := corews.Open(*workspaceDir)
 		if werr != nil {
 			fmt.Fprintf(stderr, "error: audit: open workspace: %v\n", werr)
 			return cli.ExitError
 		}
+		if cli.ActiveGlobal().SaveSecrets {
+			vaultPath, err = cli.SaveVaultSecrets(w, map[string][]byte{"adforensics/export-secrets": []byte(content)}, stderr)
+			if err != nil {
+				fmt.Fprintf(stderr, "error: vault: %v\n", err)
+				return cli.ExitError
+			}
+		}
+		targets := []string{*outPath}
+		if vaultPath != "" {
+			targets = append(targets, vaultPath)
+		}
 		if _, aerr := w.AppendAudit(corews.AuditRecord{
 			CapabilityID: "investigate.adforensics.export-secrets",
 			Mutation:     "read",
 			ArgsRedacted: cli.RedactArgs(args),
 			Result:       "ok",
-			Targets:      []string{*outPath},
+			Targets:      targets,
 		}); aerr != nil {
 			fmt.Fprintf(stderr, "error: audit: %v\n", aerr)
 			return cli.ExitError
 		}
 	}
-	fmt.Fprintf(stdout, "exported %d secret line(s) to %s\n", len(lines), *outPath)
+	if vaultPath != "" {
+		cli.Statusf(stdout, "exported %d secret line(s) to %s and vault %s\n", len(lines), *outPath, vaultPath)
+	} else {
+		cli.Statusf(stdout, "exported %d secret line(s) to %s\n", len(lines), *outPath)
+	}
 	return cli.ExitOK
 }

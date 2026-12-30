@@ -40,9 +40,24 @@ func TestWinopsServiceTaskDryRun(t *testing.T) {
 	if code, _, _ := run(t, "service", "bogus"); code != cli.ExitUsage {
 		t.Fatalf("bad service action exit=%d", code)
 	}
+	// IMP-031: scmr cleanup flag and raw RPC over ncacn_ip_tcp.
+	execArgs := []string{"exec", "--method", "scmr", "--cleanup", "--target", "10.0.0.5", "--name", "s", "--command", "c", "-w", ws.Path(), "--authorized", "--dry-run"}
+	if code, _, errOut := run(t, execArgs...); code != cli.ExitOK {
+		t.Fatalf("scmr --cleanup dry-run exit=%d err=%q", code, errOut)
+	}
+	tcpBase := []string{"-w", ws.Path(), "--authorized", "--confirm", "--dry-run", "--target", "10.0.0.5", "-u", "admin", "-p", "pw", "-d", "LAB"}
+	if code, _, errOut := run(t, append([]string{"rpc", "call", "--transport", "tcp", "--port", "135", "--uuid", "12345678-1234-abcd-ef00-0123456789ab", "--opnum", "1", "--stub", "00"}, tcpBase...)...); code != cli.ExitOK {
+		t.Fatalf("rpc call tcp dry-run exit=%d err=%q", code, errOut)
+	}
+	if code, _, _ := run(t, append([]string{"rpc", "call", "--transport", "tcp", "--uuid", "12345678-1234-abcd-ef00-0123456789ab", "--opnum", "1", "--stub", "00"}, tcpBase...)...); code != cli.ExitUsage {
+		t.Fatalf("rpc call tcp without port exit=%d want 2", code)
+	}
+	if code, _, _ := run(t, append([]string{"rpc", "call", "--transport", "bogus", "--uuid", "12345678-1234-abcd-ef00-0123456789ab", "--opnum", "1", "--stub", "00"}, tcpBase...)...); code != cli.ExitUsage {
+		t.Fatalf("rpc call bad transport exit=%d want 2", code)
+	}
 	w, _ := corews.Open(ws.Path())
 	audit, err := w.AuditEntries()
-	if err != nil || len(audit) != 4 {
+	if err != nil || len(audit) != 6 {
 		t.Fatalf("audit entries=%d err=%v", len(audit), err)
 	}
 	res, err := w.Verify()
