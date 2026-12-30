@@ -1,8 +1,8 @@
 # AD-IOE User Guide
 
-**Product:** AD-IOE (`ADIOE` — AD Investigate · Operate · Emulate)  
-**Updated:** 2026-12-28  
-**Status:** pre-release; live AD/KDC/CA/SMB validation still requires an authorized lab.
+- **Product:** AD-IOE (`ADIOE` — AD Investigate · Operate · Emulate)
+- **Updated:** 2026-12-30
+- **Status:** pre-release; v1.0 implementation plus third-pass, Phase 1, and Pre-Test Batch A/B hardening are complete; live AD/KDC/CA/SMB validation still requires an authorized lab.
 
 This guide describes installation, workspace setup, safety rules, target authorization, all 14
 tools, and current validation limits. For recipe-style examples see [`COOKBOOK.md`](COOKBOOK.md).
@@ -78,7 +78,7 @@ adioe-workspace verify .\case01.adioe
 adioe-workspace report .\case01.adioe --format md -o .\case01.adioe\reports\report.md
 ```
 
-Report formats: Markdown, HTML, JSON, YAML (`yaml`/`yml`), and CSV. SARIF 2.1.0 is Post-1.0. Global flags (`--debug`, `--quiet`, `--no-color`, `--save-secrets`, `--fail-on`) are accepted by every binary; `--save-secrets` stores explicit secret exports in the AES-256-GCM/Argon2id `vault.bin` (v2 header) using a hidden terminal passphrase prompt, and default capture output omits crackable Hashcat lines unless `--export-hashes` is passed.
+Report formats: Markdown, HTML, JSON, YAML (`yaml`/`yml`), and CSV. SARIF 2.1.0 is Post-1.0. Global flags (`--debug`, `--quiet`, `--no-color`, `--save-secrets`, `--fail-on`) are accepted by every binary. `--save-secrets` stores explicit secret exports in the AES-256-GCM/Argon2id `vault.bin` (v2 header) using a hidden terminal passphrase prompt (`x/term.ReadPassword`). `--fail-on` exits 10 when a finding meets the threshold on `adforensics` `triage`/`audit`/`report`, `reghive triage`, `adsnap` `snapshot`/`audit`/`report`, `capscope pcap ingest`/`report`, and `workspace report`. Default capture output omits crackable Hashcat lines unless `--export-hashes` is passed.
 
 ---
 
@@ -108,6 +108,17 @@ support). Redirect/referral revalidation also remains backlog.
 
 Packs may not call `net.Dial*` or `net.Listen*` directly; a boundary test enforces this.
 
+### Credentials and Kerberos options
+
+- Prefer `--password-env NAME` or `--password-stdin`, or `--password-prompt` for a hidden
+  `x/term.ReadPassword` prompt, instead of passing `-p/--password` on the command line.
+- `-k/--kerberos` uses a password, hash, AES key, keytab, ccache, or kirbi; with no explicit ticket
+  source it falls back to `KRB5CCNAME` (file ccache). `--realm-kdc REALM=HOST` (repeatable) pins
+  cross-realm KDC mappings and disables unpinned DNS SRV fallback.
+- PKINIT uses `--pkinit-cert`/`--pkinit-key` (or `adcsops pkinit --pfx`); explicit KDC trust is
+  required: `--pkinit-ca <PEM>` (repeatable) or `--pkinit-kdc-cert <PEM>`. `--insecure-pkinit`
+  skips KDC signature verification for lab use only.
+
 ### Dry-run vs live
 
 `--dry-run` performs a lexical preview and writes an audit record. It performs **no DNS lookup and
@@ -121,70 +132,79 @@ no target I/O**. Live execution reauthorizes, resolves and pins endpoints.
 
 | Binary | Main commands | Notes |
 |---|---|---|
-| `adioe-adforensics` | `triage <dir/files> -w <ws>`, `bootkey`, `sam`, `lsa secrets/cache`, `cache`, `ntds dump/attributes <ntds.dit>`, `keycred list`, `dpapi decrypt`, `audit`, `report`, `export-secrets` | Offline evidence; explicit secret export only; flags may precede or follow positionals |
-| `adioe-reghive` | `ls`, `get`, `dump`, `search`, `recover`, `triage`, `timeline`, `diff`, `from-reg`, `to-reg`, `edit`, `logs` | Offline; edit writes only to a new copy |
-| `adioe-adsnap` | `snapshot --dc`, `audit`, `acl check`, `acl paths`, `keycred list`, `adcs enumerate`, `adcs posture`, `replication`, `diff <wsA> <wsB>`, `report` | Read-only live LDAP; plain/Kerberos snapshots dial pinned addresses |
-| `adioe-netenum` | `smb info, shares, sessions, stat, ls, get`; `rpc rpcdump, shares, sessions, termsessions, info, services, service, tasks, registry, eventlog, lsa, printers, dns, dhcp, dfs, vss, catalog` | Read-only; every target is resolved and pinned; actual port enforced |
-| `adioe-capscope` | `pcap ingest`, `sessions`, `events`, `find`, `timeline`, `report` | Offline PCAP/PCAPNG analysis |
+| `adioe-adforensics` | `triage <dir/files> -w <ws>`, `bootkey`, `sam`, `lsa secrets/cache`, `cache`, `ntds dump/attributes <ntds.dit>`, `keycred list`, `dpapi decrypt`, `audit`, `report`, `export-secrets` | Offline evidence; explicit secret export only; flags may precede or follow positionals; auto-discovery covers `ntds.dit`/`SYSTEM`/`SAM`/`SECURITY` (explicit `--system/--sam/--security/--ntds` supported) |
+| `adioe-reghive` | `triage`, `ls`, `get`, `dump`, `search`, `recover`, `timeline`, `diff`, `from-reg`, `to-reg`, `edit set/delete/create`, `logs --log <file> [--out <hive>]` | Offline; edit writes only to a new copy; `--log` replays transaction logs on read commands |
+| `adioe-adsnap` | `snapshot --dc`, `audit`, `acl check`, `acl paths`, `keycred list`, `adcs enumerate`, `adcs posture`, `replication`, `diff <wsA> <wsB>`, `report` | Read-only live LDAP; plain/Kerberos snapshots dial pinned addresses; snapshot options include `--include-acls`, `--include-keycred`, `--include-replication`, `--read-gmsa`, `--include-adcs`, `--http-enrollment-ca`, `--weak-cert-binding`, `--no-icpr-encryption` |
+| `adioe-netenum` | `smb info, shares, sessions, stat, ls, get`; `rpc rpcdump, shares, sessions, termsessions, info, services, service, tasks, registry, eventlog, lsa, printers, dns, dhcp, dfs, vss, catalog` | Read-only; every target is resolved and pinned; actual port enforced; collection persistence to entities is partial |
+| `adioe-capscope` | `pcap ingest`, `sessions`, `events`, `find`, `timeline`, `report` | Offline PCAP/PCAPNG analysis; report formats md/html/json/yaml/csv; `--fail-on` applies to ingest and report |
 
 ### Operate
 
 | Binary | Main commands | Notes |
 |---|---|---|
-| `adioe-kerbops` | `gettgt`, `getst`, `asreproast`, `kerberoast`, `s4u2self`, `s4u2proxy`, `u2u`, `forward`, `forge`, `unpac`, `renew`, `validate` | Policy-gated; dry-run lexical only |
-| `adioe-adops` | `dcsync`, `rbcd read/write/clear/exploit`, `shadowcred add/auth/list/remove`, `targeted-kerberoast`, `gmsa`, `acl grant/remove/exploit`, `backupkey`, `account`, `export-secrets` | `shadowcred remove` requires `--identifier` or explicit `--all`, plus `--confirm` |
-| `adioe-adcsops` | `enum`, `posture`, `request`, `pkinit`, `chain` | Policy-gated; ADCS evidence depth still evolving |
-| `adioe-winops` | `exec`, `service`, `task`, `reg`, `file`, `coerce`, `eventlog clear`, `rpc call`, `admin dns/dhcp/termsrv/printers/eventlog/catalog/rpc` | All host commands dial pinned endpoints; raw RPC is destructive |
-| `adioe-relayops` | `poison`, `listen`, `relay` | Relay/raw RPC are destructive; listener/target endpoints validated; `--duration 0` waits for signal |
+| `adioe-kerbops` | `gettgt`, `getst`, `asreproast`, `kerberoast`, `s4u2self`, `s4u2proxy`, `u2u`, `forward`, `proxy`, `forge golden/silver/diamond/sapphire`, `unpac`, `renew`, `validate` | Policy-gated; dry-run lexical only; supports `-k` (`KRB5CCNAME` fallback), `--realm-kdc`, FAST (`--fast`, `--fast-armor-ccache`), postdate/no-PAC, `--prefer-rc4`, PKINIT trust flags |
+| `adioe-adops` | `dcsync`, `rbcd read/write/clear/exploit`, `shadowcred add/auth/list/remove`, `targeted-kerberoast`, `gmsa`, `acl grant/remove/exploit`, `backupkey`, `account local-admins/alias-members`, `export-secrets` | `rbcd clear`, `acl remove`, and `shadowcred remove` are destructive (`--confirm`); `shadowcred remove` also requires `--identifier` or explicit `--all`; `--prefer-rc4` defaults false |
+| `adioe-adcsops` | `enum`, `posture`, `request`, `pkinit`, `chain` | Policy-gated; supports PKINIT PEM or `--pfx`/`--pfx-password`, explicit KDC trust (`--pkinit-ca`/`--pkinit-kdc-cert`/`--insecure-pkinit`), and ADCS posture flags (`--http-enrollment-ca`, `--weak-cert-binding`, `--no-icpr-encryption`) |
+| `adioe-winops` | `exec`, `service create/start/stop/delete`, `task register/run/delete`, `reg set/create/delete`, `file put/rm/mv/mkdir`, `coerce`, `eventlog clear`, `rpc call`, `admin dns/dhcp/termsrv/printers/eventlog/catalog/rpc` | All host commands dial pinned endpoints; `exec --method scmr --cleanup` defaults true; `rpc call --transport smb/tcp` (`tcp` requires explicit `--port`); delete/rm/clear/rpc call are destructive |
+| `adioe-relayops` | `poison`, `listen`, `relay` | `poison` requires explicit bind/spoof endpoints and `--name` allowlist; `--export-hashes` is default-off for `decoy`/`listen` and writes an atomic `0600` file for `relay` (`--hashcat-output`); `relay` is destructive (`--confirm`) with `--no-dedup`, `--service-name`, `--transport smb/rpc`; `--duration 0` waits for signal |
 
 ### Emulate
 
 | Binary | Main commands | Notes |
 |---|---|---|
-| `adioe-decoy` | `serve --config`, `config validate` | Validates all enabled listener and spoof endpoints; SMB2 shares default to read-only |
-| `adioe-scenarios` | `list`, `run`, `report` | Cleanup runs only for executed steps; destructive YAML steps (`confirm: true`) require flag-only CLI `--confirm`; reserved keys are rejected |
+| `adioe-decoy` | `serve --config`, `config validate` | Validates all enabled listener and spoof endpoints; LLMNR/NBNS configs require explicit bind addresses and non-empty name allowlists; SMB2 shares default to read-only; `--export-hashes` opts into crackable JSONL lines; `--duration 0` waits for signal |
+| `adioe-scenarios` | `list`, `run`, `report` | Cleanup runs only for executed steps and runs after failures; destructive YAML steps (`confirm: true`) require flag-only CLI `--confirm`; reserved keys (`w`, `workspace`, `authorized`, `confirm`, `dry-run`) are rejected |
 
 ### Utilities
 
 | Binary | Main commands | Notes |
 |---|---|---|
-| `adioe-ticketkit` | `inspect`, `convert`, `hash`, `gpp decrypt`, `decode` | Offline; secrets are read via `--stdin` or a hidden terminal prompt, never positional arguments |
-| `adioe-workspace` | `init`, `info`, `verify`, `report` | `report` takes the workspace path as its argument |
+| `adioe-ticketkit` | `inspect`, `convert`, `hash`, `gpp decrypt --stdin`, `decode <code>`, `decode spn`, `decode guid` | Offline; secrets are read via `--stdin` or a hidden terminal prompt, never positional arguments; `-w` enables `--save-secrets` vault writes on secret outputs |
+| `adioe-workspace` | `init`, `info`, `verify`, `report` | `report` takes the workspace path as its argument; `verify` checks manifest hashes, audit chain, read-only SQLite integrity, foreign keys, finding evidence references, and symlink/escaping paths (exit 4 on tamper) |
 
 ---
 
 ## 5. Audit and secret behavior
 
 - Operate commands append `started` before target effects and a final record on success/error;
-  failure to write the started record aborts the operation.
+  failure to write the started record aborts the operation. Callback panics are recovered into a final
+  `result="panic"` record and exit 1; approved resolved endpoints are recorded in `pinned_endpoints`.
 - Audit arguments are redacted for password/passphrase/secret/token/credential/hash/stub families,
-  `*-key`, bootkey, masterkey, backup-key, cpassword, command and registry data.
+  `*-key`, bootkey, masterkey, backup-key, cpassword, command and registry data; boolean switches are
+  preserved and positional ticketkit secrets are masked.
+- Credentials can be supplied with `--password-env`, `--password-stdin`, or `--password-prompt`
+  (hidden terminal input) so they avoid process listings/history; `-p` still exists for compatibility.
 - Findings and reports use metadata/fingerprints; KeyCredentialLink private material is rejected.
 - Plain-TCP non-anonymous NTLM LDAP binds enable `SetNTLMSealing()`; plain-TCP Kerberos binds use
   Manticore's default SASL sealing.
 - Explicit secret exports and sensitive outputs use shared atomic `0600` helpers (`0700` dirs) on
-  POSIX; Windows requires NTFS ACLs.
-- `--save-secrets` is wired to vault v2 (`ADIOEV2`, AAD-authenticated Argon2id parameters, v1 decrypt
-  compatibility, atomic `0600` writes) for explicit secret-producing commands; passphrases are prompted
-  only via hidden terminal input and are never stored.
-- Capture analysis uses Manticore SMB2/DCE-RPC/SPNEGO-NTLM/Kerberos decoders; decoy/listener Hashcat
-  `5500`/`5600` lines are off by default and require `--export-hashes` (relay exports to an atomic
-  `0600` file).
+  POSIX; Windows requires NTFS ACLs. Workspace JSONL files are written under OS advisory locks with
+  WAL-mode SQLite, single-pass SHA-256 ingest, and O(1) audit tail appends.
+- `--save-secrets` is wired to vault v2 (`ADIOEV2`, AAD-authenticated bounded Argon2id parameters,
+  v1 decrypt compatibility, atomic `0600` writes, key zeroing) for explicit secret-producing commands
+  in `adforensics`, `adops`, `kerbops`, `adcsops`, and `ticketkit`; passphrases are prompted only via
+  hidden terminal input and are never stored.
+- Capture analysis uses Manticore SMB2/DCE-RPC/SPNEGO-NTLM/Kerberos decoders (including issued ticket
+  enctypes for AS-REP/TGS-REP and UDP/88/464); decoy/listener Hashcat `5500`/`5600` lines are off by
+  default and require `--export-hashes` (relay exports to an atomic `0600` file, default
+  `<workspace>/exports/relay-hashes.txt`).
 
 ---
 
 ## 6. Known limitations
 
-- Live AD/KDC/CA/SMB interoperability and relay target success await authorized lab validation.
+- Live AD/KDC/CA/SMB interoperability and relay/coercion/ADCS/PKINIT target flows await authorized
+  lab validation; signing of release artifacts also remains a maintainer release activity.
 - Pinned dialers cover `netenum`, `winops`, `adops`, `kerbops`, `adcsops`, relay/poison/decoy
   listeners, and `adsnap` plain/Kerberos LDAP. Verified LDAPS/StartTLS validates resolved addresses
   at authorization but still dials the logical hostname (documented DNS-rebinding residual pending
-  upstream Manticore support).
+  upstream Manticore `SetTLSServerName`/`SetDialHost` support).
 - Scope redirects/referrals and secondary bind addresses beyond explicit endpoints remain backlog.
 - Workspace verification does not yet have a signed external checkpoint; audit suffix truncation
-  or semantically valid database rewrites are not detected.
-- SARIF 2.1.0 reports, full incremental capture streaming, deeper ADCS/AD producer fields, some
-  activity-detection producers, and vendored ESE hardening remain open limitations; see
+  or semantically valid database rewrites are not detected (Post-1.0).
+- SARIF 2.1.0 reports, full incremental PCAP/PCAPNG streaming (`if_tsresol`/`if_tsoffset`),
+  deeper live AD/ADCS producer fields, some activity-detection producers (ACT-004/005), Netenum
+  entity persistence, and vendored ESE robustness remain open limitations; see
   [`SECURITY.md`](SECURITY.md) for the current hardening and post-1.0 backlog.
 
 ---

@@ -18,7 +18,7 @@
 </div>
 
 > [!IMPORTANT]
-> **Pre-release.** The v1.0 implementation and Phase 1 security hardening are complete, and the local build, vet, and unit-test suites pass. AD-IOE has **not** yet been validated against a live AD/KDC/CA/SMB lab and has no published signed releases. Use only in authorized labs and engagements.
+> **Pre-release.** The v1.0 implementation is complete, and the third-pass review plus Phase 1 and Pre-Test Batches A/B hardening have landed. Local pure-Go build, vet, unit/shuffled/race suites, module checks, boundary tests, and reproducible release packaging pass. AD-IOE has **not** yet been validated against a live AD/KDC/CA/SMB lab and has no published signed releases. Use only in authorized labs and engagements.
 
 ---
 
@@ -197,8 +197,9 @@ adioe-workspace init .\eng01 --kind engagement --profile operate `
   --scope-host dc01.lab.local
 
 # Policy-checked dry run (no DNS lookup, no network I/O)
+# Prefer --password-env, --password-stdin, or the hidden --password-prompt over -p.
 adioe-kerbops gettgt -w .\eng01.adioe --authorized --dry-run `
-  --dc dc01.lab.local -u alice -p $env:LAB_PASSWORD -d lab.local
+  --dc dc01.lab.local -u alice --password-env LAB_PASSWORD -d lab.local
 ```
 
 <details>
@@ -290,24 +291,27 @@ AD-IOE/
   </thead>
   <tbody>
     <tr>
-      <td rowspan="5" valign="top"><strong>Verified locally</strong></td>
-      <td><code>go build ./...</code>, <code>go build ./cmd/...</code>, <code>go vet ./...</code> (<code>CGO_ENABLED=0</code>), full &amp; shuffled unit tests</td>
+      <td rowspan="6" valign="top"><strong>Verified locally</strong></td>
+      <td><code>go build ./...</code>, <code>go build ./cmd/...</code>, <code>go vet ./...</code> (<code>CGO_ENABLED=0</code>), full &amp; shuffled unit tests, <code>go mod verify</code>, and <code>go mod tidy -diff -go=1.25.0</code></td>
     </tr>
     <tr>
-      <td>Race tests for core, CLI, operate/emulate packs, SMB/naming/capture adapters</td>
+      <td>Race tests for core, CLI, operate packs, emulate packs, and SMB/naming/capture adapters</td>
     </tr>
     <tr>
-      <td>Cross-builds for Linux/amd64, Darwin/arm64, and Windows/arm64</td>
-    </tr>
-    <tr>
-      <td>Six-target release packaging with SPDX 2.3 SBOM, checksums, and reproducible zip modes</td>
+      <td>Cross-builds for Linux/amd64, Darwin/arm64, and Windows/arm64; six-target release packaging with SPDX 2.3 SBOM, checksums, and reproducible zip modes</td>
     </tr>
     <tr>
       <td>Phase 1 security hardening: scenario cleanup/confirm safety, plain-TCP LDAP NTLM sealing, DPAPI HMAC order, <code>ICertPassage</code> validation, atomic <code>0600</code>/<code>0700</code> file helpers, Manticore <code>TargetedKerberoast</code>, listener pre-bind &amp; relay cleanup, report escaping/provenance, capture limits (128 MiB cap), and pinned target endpoints</td>
     </tr>
     <tr>
+      <td>Third-pass review and Pre-Test Batch A: PKINIT trust policy, fail-closed decoy/scenario audit, dynamic RPC EPM port revalidation, LLMNR/NBNS bind and name allowlists, ACL/DCSync and WriteProperty GUID semantics, workspace verification (FK/evidence/symlink/read-only), WAL + single-pass ingest + OS audit locks, credential env/stdin/hidden prompt and redaction hardening, Kerberos <code>KRB5CCNAME</code>/<code>--realm-kdc</code> pinning, and expanded CI race matrix</td>
+    </tr>
+    <tr>
+      <td>Pre-Test Batch B: vault v2 (AAD-authenticated Argon2id params, v1 decrypt compatibility), global CLI/YAML/<code>--fail-on</code>/<code>--save-secrets</code> wiring across all 14 binaries, capture decoder modernization (SMB2/DCE-RPC/SPNEGO/NTLM/Kerberos), activity-rule accuracy (ACT-006/007/009), relay dedup/service name/raw TCP RPC/pinned-endpoint panic audit, and default-off Hashcat export gating</td>
+    </tr>
+    <tr>
       <td rowspan="3" valign="top"><strong>Pending</strong></td>
-      <td>Live AD/KDC/CA/SMB interoperability and relay target flows in an authorized lab</td>
+      <td>Live AD/KDC/CA/SMB interoperability, relay/coercion/ADCS/PKINIT flows in an authorized lab</td>
     </tr>
     <tr>
       <td>Signed release artifacts</td>

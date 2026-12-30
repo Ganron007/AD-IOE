@@ -6,7 +6,7 @@
 | **Suite acronym** | **ADIOE** — AD **I**nvestigate · **O**perate · **E**mulate |
 | **Positioning** | Modular suite of CLI tools for Windows / Active Directory investigation, authorized operations, and adversary emulation |
 | **Engine** | [Manticore](https://github.com/TheManticoreProject/Manticore) (Go, MIT) — pinned dependency, vendored copy at `third_party/manticore/` |
-| **Status** | Design locked — **Phases 0–4 implemented (v1.0)**: all 14 binaries, full rule catalog, capture/decoy/relay/scenario tooling, and release engineering. Second-pass audit, **Phase 1 hardening** (`D-030`, `D-031`), Pre-Test Batch A, and **Pre-Test Batch B** (`D-032`: vault v2, global CLI/YAML/vault wiring, capture decoder modernization, activity-rule accuracy, relay/audit polish, and Hashcat export gating) are complete. Live lab validation and signing remain environment activities. See [`SECURITY.md`](SECURITY.md) for the threat model and current limitations. |
+| **Status** | **Phases 0–4 implemented (v1.0)**: all 14 binaries, full rule catalog, capture/decoy/relay/scenario tooling, and release engineering. Second-pass audit, third-pass review, **Phase 1 hardening** (`D-030`, `D-031`), **Pre-Test Batch A** (`D-033`), and **Pre-Test Batch B** (`D-032`) are complete. Live lab validation and release signing remain environment activities. Post-1.0 backlog: SARIF 2.1.0, external signed checkpoints, fully incremental PCAP/PCAPNG streaming, verified-TLS upstream pinning, open SDK/feature expansions (LLMNR IPv6/TCP, SMB fingerprint/DCE v4, SMB3/DFS/re-auth, DRSUAPI/NGC/supplemental credentials, NBNS/NodeStatus/registry ACLs, ms-nrpc topology), and the release publishing/signing gate. See [`SECURITY.md`](SECURITY.md) for the threat model and current limitations. |
 | **Date** | 2026-12-30 |
 
 Companion documents: [`README.md`](../README.md) · [`SECURITY.md`](SECURITY.md) · [`USER-GUIDE.md`](USER-GUIDE.md) · [`COOKBOOK.md`](COOKBOOK.md)
@@ -113,16 +113,19 @@ Report formats are Markdown, HTML, JSON, YAML (`yaml`/`yml`), and CSV; SARIF 2.1
 
 | Flag | Meaning |
 |---|---|
-| `-u, --user`, `-p, --password`, `-d, --domain` | Basic credentials |
-| `-H, --hashes LM:NT` | Pass-the-hash credentials |
+| `-u, --user`, `-p, --password`, `-d, --domain` | Basic credentials (`-p` exists for compatibility; prefer the sources below) |
+| `--password-env NAME`, `--password-stdin`, `--password-prompt` | Password sources that keep secrets out of process listings: environment variable, stdin, or hidden `x/term.ReadPassword` prompt |
+| `-H, --hashes LM:NT` | Pass-the-hash credentials (NT part used) |
 | `--aes-key HEX` | Kerberos AES-128/256 key |
-| `-k, --kerberos` | Use Kerberos (with password/hash/AES/keytab/cache) |
+| `-k, --kerberos` | Use Kerberos (password/hash/AES/keytab/ccache/kirbi); falls back to `KRB5CCNAME` when no ticket source is given |
 | `--ccache <file>` / `--kirbi <file>` / `--keytab <file>` | Ticket/key material |
-| `--pkinit-cert`, `--pkinit-key` | Certificate-based Kerberos |
+| `--realm-kdc REALM=HOST` | Repeatable cross-realm KDC mapping; disables unpinned DNS SRV fallback for mapped realms |
+| `--pkinit-cert`, `--pkinit-key`, `--pkinit-ca <PEM>`, `--pkinit-kdc-cert <PEM>`, `--insecure-pkinit` | Certificate-based Kerberos with explicit KDC trust anchors/pinning (`--insecure-pkinit` is an explicit lab-only opt-out) |
 | `--dc <host>`, `--spn <spn>` | Domain controller / service principal override |
 | `--ldaps`, `--starttls`, `--insecure` | LDAP transport options (`--insecure` explicit and warned) |
 
-Credentials are never accepted as positional arguments, never written to logs, and never stored unless `--save-secrets` is used.
+Credentials are never accepted as positional arguments (ticketkit secrets use `--stdin` or a hidden
+terminal prompt), never written to logs/audit, and never stored unless `--save-secrets` is used.
 
 ### 4.3 Exit codes
 
@@ -141,49 +144,49 @@ Credentials are never accepted as positional arguments, never written to logs, a
 
 ### 5.1 `adioe-adforensics` — offline AD & local secret analysis
 
-Inputs: evidence directory or explicit paths. Auto-discovery recognizes `ntds.dit`, `SYSTEM`, `SAM`, `SECURITY`, `SOFTWARE`, `NTUSER.DAT`, `*.LOG1`/`*.LOG2`, `*.reg`, exported ticket caches and LDAP JSON snapshots.
+Inputs: evidence directory or explicit paths. `triage` auto-discovery recognizes `ntds.dit`, `SYSTEM`, `SAM`, and `SECURITY`; explicit `--system/--sam/--security/--ntds` paths override discovery. Registry hives, `.reg` files, logs, ticket caches, and LDAP snapshots are handled by the dedicated tools.
 
 | Command | Description |
 |---|---|
-| `triage <dir> -w <ws>` | Auto-discover, ingest, derive boot key, decrypt, run rules, write report |
+| `triage [flags] <dir or files...>` | Auto-discover or take explicit hive paths, ingest, derive boot key, decrypt, run rules, write report; `-w/--workspace` persists snapshot/findings/audit; formats `md/html/json/yaml/csv`; `--fail-on` exits 10 |
 | `bootkey <SYSTEM>` | Derive the 16-byte boot key from the SYSTEM hive (JD/Skew1/GBG/Data class data) |
-| `ntds dump` | Accounts + LM/NT hashes + history + UAC (uses `ese` + `ntds`; boot key auto from SYSTEM or `--bootkey`) |
-| `ntds attributes` | Export extended attributes (SPNs, pwdLastSet, lastLogonTimestamp, delegation flags, sIDHistory, adminCount, ACLs, key credentials gMSA) via our ESE projection |
-| `sam users` | Local SAM account hashes (needs SYSTEM + SAM) |
-| `lsa secrets` | LSA secrets and `DPAPI_SYSTEM` (needs SYSTEM + SECURITY) |
-| `cache` | Cached domain credentials (`SECURITY\Cache`) formatted as DCC2 hashes |
-| `dpapi decrypt` | Offline DPAPI blob decryption given domain backup key / user key material |
-| `keycred list` | Parse msDS-KeyCredentialLink blobs (from LDAP snapshot/NTDS export) |
-| `audit`, `report`, `export-secrets` | Rules run, report rendering, explicit secretsdump-format export |
+| `sam [--system <SYSTEM>] [--bootkey <hex>] <SAM>` | Local SAM account hashes (LM/NT + history) |
+| `lsa secrets [--system <SYSTEM>] [--bootkey <hex>] [--include-history] <SECURITY>` | LSA secrets and `DPAPI_SYSTEM` |
+| `lsa cache` (`cache` alias) `[--system <SYSTEM>] [--bootkey <hex>] <SECURITY>` | Cached domain credentials (`SECURITY\Cache`) formatted as DCC2 hashes |
+| `ntds dump` / `ntds attributes` | Accounts + hashes + UAC; extended attributes (SPNs, pwdLastSet, lastLogonTimestamp, sIDHistory, adminCount, UPN, full SID keys) via the ESE projection; panic recovery returns structured errors |
+| `keycred list [--json] [-w <ws>] <snapshot-or-text-file>` | Parse msDS-KeyCredentialLink blobs; private material is rejected |
+| `dpapi decrypt` | Offline DPAPI blob decryption given master key and password/SID, NT hash/SID, or RSA domain backup key |
+| `audit`, `report` | Re-run rules over the latest offline snapshot / render workspace reports; `--fail-on` exits 10 |
+| `export-secrets [flags] --out <file> <evidence-dir or files...>` | Explicit secretsdump-format export; atomic `0600`; audited and vault-mergeable with `-w` + `--save-secrets` |
 
-All outputs go to the workspace by default; `export-secrets` is the only command that writes plaintext secrets to disk and it is logged and chmod-ed 0600.
+`export-secrets` is the only command that writes plaintext secret lines to disk; reports and triage output never contain secret material.
 
 ### 5.2 `adioe-reghive` — registry forensics workbench
 
 | Command | Description |
 |---|---|
-| `ls`, `get`, `dump`, `search` | Browse keys/values; JSON or `.reg` output; typed REG_* rendering |
-| `logs apply` | Open hive with transaction logs replayed (`regf.OpenWithLogs`) |
+| `ls`, `get`, `dump`, `search` | Browse keys/values; JSON or `.reg`-style output; typed REG_* rendering; repeatable `--log <file>` replays transaction logs |
+| `logs --log <file> [--out <hive>] <hive>` | Replay transaction logs and optionally save the recovered hive to a new file |
 | `recover` | Deleted key/value recovery (`RecoverDeletedKeys` / `RecoverDeletedValues`) |
-| `triage` | Persistence rules over one or more hives (services, Run keys, IFEO, COM, Winlogon, WDigest, LSA, Defender exclusions, TaskCache…) |
+| `triage [-w <ws>] [--format md/html/json/yaml/csv] <hive>...` | Persistence rules over one or more hives (services, Run keys, IFEO, COM, Winlogon, WDigest, LSA, Defender exclusions, TaskCache…); persists snapshot/audit when `-w` is supplied; `--fail-on` exits 10 |
 | `timeline` | Key last-write timestamps normalized into workspace timeline |
 | `diff <hiveA> <hiveB>` | Structural diff (added/removed/changed keys and values) |
 | `from-reg <file.reg>` | Parse `.reg` into workspace entities/findings |
 | `to-reg` | Render a key subtree as `.reg` |
-| `edit ...` | Offline create/delete/set on a **copy** saved to a new path (`--out`); never in place |
+| `edit set/delete/create ... --out <copy>` | Offline create/delete/set on a **copy** saved to a new path (`--out`); never in place; output rejects aliasing input evidence |
 
 ### 5.3 `adioe-adsnap` — live AD snapshot & audit (read-only)
 
 | Command | Description |
 |---|---|
-| `snapshot --dc <host>` | LDAP/Kerberos snapshot: users, groups, computers, trusts, OUs, DNS/SPN data; flags `--include-acls`, `--include-keycred`, `--include-adcs`, `--include-replication`; optional `--read-gmsa` (sensitive read, stored as secret ref) |
-| `audit` | Exposure rules (roastable accounts, delegation, DCSync rights, stale privileged accounts, gMSA exposure, KeyCredentialLink anomalies, ADCS findings) |
-| `acl check <principal>` / `acl paths --from A --to B` | Effective-rights evaluation and attack-path analysis over the snapshot |
-| `keycred list` | Inventory of WHfB keys per account/device |
-| `adcs enumerate` / `adcs posture` | Templates, CAs, ESC findings |
+| `snapshot --dc <host> -w <ws>` | LDAP/Kerberos snapshot: users, groups, computers, trusts; flags `--include-acls`, `--include-keycred`, `--include-adcs`, `--include-replication`; optional `--read-gmsa` (sensitive read); ADCS assertions `--http-enrollment-ca <ca>` (repeatable), `--weak-cert-binding`, `--no-icpr-encryption`; `--fail-on` exits 10 |
+| `audit` | Exposure rules (roastable accounts, delegation, DCSync rights, stale privileged accounts, gMSA exposure, KeyCredentialLink anomalies, ADCS findings); `--fail-on` exits 10; formats md/html/json/yaml/csv |
+| `acl check <principal>` / `acl paths --from A --to B` | Effective-rights evaluation and attack-path analysis over the snapshot (ObjectType/property-GUID scoped, domain-NC DCSync context) |
+| `keycred list [--account <name>]` | Inventory of WHfB keys per account/device |
+| `adcs enumerate` / `adcs posture` | Templates, CAs, ESC findings; same ADCS assertion flags as snapshot |
 | `replication` | DS_REPL metadata analysis (`dsrepl` blobs) |
-| `diff <other-workspace>` | Baseline diff: new/changed admins, ACEs, key credentials, RBCD, links |
-| `report` | Render findings report |
+| `diff [--json] [--save] <wsA> <wsB>` | Baseline diff (`wsA` baseline vs `wsB` current): new/changed admins, ACEs, key credentials, RBCD, links; `--save` persists baseline flags/findings into `wsB` |
+| `report` | Render findings report; `--fail-on` exits 10 |
 
 ### 5.4 `adioe-netenum` — read-only remote enumeration
 
@@ -192,66 +195,74 @@ All commands are read-only on the target. Collection writes findings/entities in
 | Command | Manticore core |
 |---|---|
 | `smb info <host>` | SMB negotiate via `network/smb/client`, `fingerprint`; reports dialect, signing, SMB1, guest/anonymous posture, server identity |
-| `smb shares`, `smb sessions`, `smb ls`, `smb stat`, `smb get` | `ms-srvs` + SMB client file reads (evidence collection) |
+| `smb shares`, `smb sessions`, `smb ls`, `smb stat`, `smb get` | `ms-srvs` + SMB client file reads (evidence collection; `--out` for `get`) |
 | `rpc rpcdump <host>` | EPM (`e1af8308…` v3.0) + `interfaces/catalog` metadata labels |
-| `rpc shares/sessions/info` | `ms-srvs` |
+| `rpc shares/sessions/termsessions/info` | `ms-srvs` / TermSrv session enumeration |
 | `rpc services`, `rpc service` | `ms-scmr` (list/query only) |
 | `rpc tasks` | ATSvc / `ITaskSchedulerService` interface functions |
-| `rpc registry get/enum/export` | `ms-rrp` read paths |
+| `rpc registry get/enum/export` | `ms-rrp` read paths (`export --out <file>`) |
 | `rpc eventlog list/query` | `eventlog` (MS-EVEN) + `IEventService` (MS-EVEN6) read |
 | `rpc lsa info/rights/trusts/lookup` | `lsarpc` read functions (MS-LSAD/LSAT/DSSP) |
-| `rpc sessions` | TermSrv session enumeration |
 | `rpc printers`, `rpc dns`, `rpc dhcp`, `rpc dfs`, `rpc vss` | Curated read wrappers over the respective interfaces |
-| `rpc catalog` | Offline lookup in `interfaces/catalog` |
+| `rpc catalog [query]` | Offline lookup in `interfaces/catalog` |
+
+Common flags: `-w/--workspace` (required, target must be in scope), `--port` (SMB default 445),
+`--timeout` (default 5s), `--json`, and shared auth flags. Every live target is resolved and dialed
+via the pinned approved endpoint; actual port is enforced against `Scope.Ports`.
 
 ### 5.5 `adioe-ticketkit` — shared ticket/credential utility (no network)
 
 | Command | Description |
 |---|---|
-| `inspect <file>` | Decode ccache / kirbi / keytab: principals, tickets, SPNs, enctypes, flags, timestamps |
-| `convert ccache/kirbi/keytab` | ccache ↔ kirbi conversion; keytab extraction |
-| `hash nt/lm/dcc/dcc2` | Compute/format NTLM/LM hashes and MSCache v1/v2 values; secret input uses stdin or a hidden terminal prompt |
+| `inspect [--json] <file>` | Decode ccache / kirbi / keytab: principals, tickets, SPNs, enctypes, flags, timestamps |
+| `convert [--out <file>] <file.ccache or file.kirbi>` | TGT conversion between ccache and kirbi; `-w` enables vault writes under `--save-secrets` |
+| `hash [--type nt/lm/dcc/dcc2] [--user <name>] [--rounds <n>] [--stdin]` | Compute/format NTLM/LM hashes and MSCache v1/v2 values; secret input uses stdin or a hidden terminal prompt, never positional args |
 | `gpp decrypt [--stdin]` | Group Policy Preferences cpassword decryption (`crypto/gppp`); secret input uses stdin or a hidden terminal prompt |
-| `decode error <code>` | NTSTATUS / HRESULT / Win32 lookup (`windows/errors`) |
-| `decode spn/guid` | SPN / GUID parsing utilities |
+| `decode [--table ntstatus/hresult/win32] [--json] <code>` | NTSTATUS / HRESULT / Win32 lookup (`windows/errors`) |
+| `decode spn [--json] <service/host[:port]>` / `decode guid [--json] <uuid>` | SPN / GUID parsing utilities |
 
 ### 5.6 `adioe-workspace` — workspace management
 
-`init <dir> --kind case|engagement --profile investigate|operate|lab`, `info`, `verify` (artifact hashes + audit chain), `report` (combined report across findings from all tools in the workspace).
+`init [flags] <dir> --kind case|engagement --profile investigate|operate|lab` (engagement requires
+`--authorized-by`, `--reference`, `--valid-from`, `--valid-until`, and scope), `info [--json]`,
+`verify [--json]` (manifest hashes, audit chain, read-only SQLite integrity, foreign keys,
+finding-evidence-to-manifest references, symlink/escaping-path rejection; exit 4 on tamper),
+`report [--format md|html|json|yaml|csv]` (combined report across findings from all tools;
+`--fail-on` exits 10).
 
 ### 5.7 `adioe-kerbops` — Kerberos operations (operate)
 
-Commands: `gettgt`, `getst <spn>`, `asreproast`, `kerberoast`, `s4u2self`, `s4u2proxy`, `u2u`, `forward`, `forge golden|silver|diamond|sapphire`, `unpac`, `renew`, `validate`. Options for FAST armor, postdating, enctype preference, `--no-pac`, hashcat/john output formats (`network/kerberos/v5/attacks`), ccache/kirbi/keytab I/O. Every action is written to the workspace action ledger.
+Commands: `gettgt`, `getst --spn`, `asreproast`, `kerberoast --spn`, `s4u2self --impersonate`, `s4u2proxy --impersonate --spn`, `u2u --target-user --target-tgt --out`, `forward [--address] --out`, `proxy --spn [--address] --out`, `forge golden/silver/diamond/sapphire --key --out`, `unpac`, `renew`, `validate`. Options: FAST (`--fast`, `--fast-armor-ccache`), `--postdate`, `--prefer-rc4`, `--no-pac`, hashcat/john output formats (`--format hashcat|john`, `network/kerberos/v5/attacks`), `--realm-kdc`, `KRB5CCNAME` fallback, PKINIT trust flags (`--pkinit-cert/--pkinit-key/--pkinit-ca/--pkinit-kdc-cert/--insecure-pkinit`), ccache/kirbi/keytab I/O, and `--save-secrets` vault writes. Every action is written to the workspace audit ledger through `oprun.ExecutePinned` with pinned endpoints.
 
 ### 5.8 `adioe-adops` — AD abuse operations (operate)
 
-Commands: `dcsync` (single account / `--all` via `ms-drsr` DCSync/DCSyncAll/ReplicateNC), `rbcd read|write|clear|exploit`, `shadowcred add|auth|remove`, `targeted-kerberoast`, `gmsa read`, `acl grant|remove|exploit`, `backupkey` (MS-BKRP DPAPI backup key), `account ...` (SAMR operations available through interface wrappers), `export-secrets` (explicit). Requires engagement workspace, scope, `--authorized`.
+Commands: `dcsync` (single account via `--account`/`--dn`/`--upn`, or `--all --nc <DN>` via `ms-drsr` DCSync/DCSyncAll/ReplicateNC), `rbcd read/write/clear/exploit` (`clear` is destructive: `--confirm`), `shadowcred add/auth/list/remove` (`remove` requires `--identifier` or `--all` plus `--confirm`), `targeted-kerberoast` (Manticore `Session.TargetedKerberoast`, preserves pre-existing SPNs), `gmsa` (secret printed to stdout, optional `--save-secrets`), `acl grant/remove/exploit` (`remove` destructive; extended-right grants require `--extended-right <GUID>`), `backupkey` (MS-BKRP DPAPI backup key), `account local-admins/alias-members`, `export-secrets`. `--prefer-rc4` defaults false. Requires engagement workspace, scope, `--authorized`.
 
 ### 5.9 `adioe-adcsops` — ADCS operations (operate)
 
-`enum` (templates/CAs/ESC checks), `request` (CSR generation + `ms-icpr.Request` over `\cert`; web enrollment is backlog), `pkinit` (cert → TGT), `chain` (request → PKINIT → TGT → UnPAC → NT hash). Uses `network/ldap/certificates.go`, `ms-icpr`, `windows/cng/bcrypt`, PKINIT and UnPAC.
+`enum`/`posture` (templates/CAs/ESC checks; `--http-enrollment-ca`, `--weak-cert-binding`, `--no-icpr-encryption` assertions), `request` (CSR subject `--cn` + `ms-icpr.Request` over `\cert`; template names validated; web enrollment is backlog), `pkinit` (PEM `--cert/--key` or `--pfx`/`--pfx-password` → TGT; explicit KDC trust via `--pkinit-ca`/`--pkinit-kdc-cert` or lab-only `--insecure-pkinit`), `chain` (request → PKINIT → TGT → UnPAC → NT hash). Uses `network/ldap/certificates.go`, `ms-icpr`, `windows/cng/bcrypt`, PKINIT and UnPAC.
 
 ### 5.10 `adioe-winops` — host operations (operate)
 
-`exec` (`--method scmr` → `ms-scmr.CreateAndRun`, `--method tsch` → `ms-tsch.RegisterRunDelete`), `service create|start|stop|delete`, `task register|run|delete`, `reg set|delete|create`, `file put|rm|mv|mkdir`, `coerce` (EFSR / spoolss / DFS as available), `eventlog clear` (destructive), `rpc call` (generic interface invocation by UUID/version/opnum/stub, expert-only, policy-gated), `admin <dhcp|dns|firewall|cluster|fax|termsrv|...>` wrappers over implemented interfaces. All write/destructive operations require scope + `--authorized`; destructive operations also require `--confirm`.
+`exec` (`--method scmr` → `ms-scmr.CreateAndRun` with `--cleanup` default true; `--method tsch` → `ms-tsch.RegisterRunDelete`), `service create/start/stop/delete`, `task register/run/delete`, `reg set/create/delete`, `file put/rm/mv/mkdir`, `coerce --method efsr|spoolss --path <UNC>` (callback UNC endpoint validated/pinned), `eventlog clear` (destructive), `rpc call` (generic invocation by UUID/version/opnum/stub via `--transport smb --pipe <pipe>` or `--transport tcp --port <p>` over `ncacn_ip_tcp`, expert-only, destructive), `admin dns|dhcp|termsrv|printers|eventlog` read wrappers, `admin catalog` offline interface lookup, and `admin rpc` (destructive named-pipe raw invocation; opnum bounds checked). Delete/rm/clear/raw-RPC operations are destructive and require `--confirm`. All host commands require scope + `--authorized` and dial pinned endpoints.
 
 ### 5.11 `adioe-relayops` — poisoning & relay (operate, high risk)
 
-- `poison` — LLMNR (`network/llmnr/server` spoof handler) and NBNS (`network/netbios/nbns` spoof + redirect + node status) listeners.
-- `listen` — capture-only SMB/RPC servers using SMB1/SMB2 servers, `crypto/spnego` capture acceptor and `rpcserver`; logs NTLM negotiate/authenticate pairs with challenges.
-- `relay` — relay engine using SMB `SessionSetupNegotiateBlob`/`SessionSetupAuthenticateBlob` and DCE/RPC `BindRelayNegotiate`/`BindRelayAuthenticate` seams toward targets; records every attempt. Relay targets and spoof scopes are validated against the engagement scope. Relay is destructive and requires `--confirm`.
+- `poison` — LLMNR (`--llmnr-addr` local IPv4 bind/interface + `--llmnr-ip` spoof IP) and NBNS (`--nbns-addr` + `--nbns-ip`) listeners; explicit bind/spoof endpoints are required and `--name` allowlist entries are mandatory (non-empty) for both protocols. Mutating capability, policy-pinned endpoints, audited.
+- `listen` — capture-only SMB2 server (`--listen`, `--name`, `--domain`, `--output <jsonl>`) using `crypto/spnego` capture acceptor; logs NTLM negotiate/authenticate pairs with challenges. Crackable Hashcat `5500`/`5600` lines are omitted unless `--export-hashes` is passed.
+- `relay` — relay engine using SMB `SessionSetupNegotiateBlob`/`SessionSetupAuthenticateBlob` and DCE/RPC `BindRelayNegotiate`/`BindRelayAuthenticate` seams toward literal-IP `--target`; actions `shares`, `exec` (`--command`, configurable `--service-name`, default `AdioeRelay`, cleaned up by Manticore `CreateAndRun`), or `local-admins`; attempts deduplicated by `(domain,username,target)` unless `--no-dedup`; `--transport smb|rpc` (`rpc` requires `--uuid` and supports `--rpc-port`/`--major`/`--minor`/`--opnum`/`--stub`). `--export-hashes [--hashcat-output <file>]` writes Manticore-rendered lines to an atomic `0600` file (default `<workspace>/exports/relay-hashes.txt`). Relay is destructive and requires `--confirm`; listener/target endpoints and dynamic EPM ports are policy-pinned.
 
 ### 5.12 `adioe-decoy` — deception sensor (emulate)
 
-`serve` starts configured listeners: SMB1/SMB2 server (`smb_v10/server`, `smb_v20/server`) with memory FS and decoy shares, IPC$ pipes (`rpcpipe`: srvsvc, wkssvc) and optional fake RPC services (`rpcserver`), LLMNR/NBNS listeners, NTLM capture handlers (`crypto/spnego.AcceptContext` capture-only) — all events to JSONL and/or workspace timeline. `config validate` checks a YAML config.
+`serve -w <workspace> --authorized --config <file> [--duration <d>] [--export-hashes] [--dry-run]` starts configured listeners: SMB1/SMB2 server (`smb_v10/server`, `smb_v20/server`) with memory FS and read-only decoy shares by default, IPC$ pipes (`rpcpipe`: srvsvc, wkssvc) and optional fake RPC services (`rpcserver`), LLMNR/NBNS listeners (explicit bind addresses and non-empty name allowlists required), NTLM capture handlers (`crypto/spnego.AcceptContext` capture-only) — all events to JSONL and/or workspace timeline. Secret handling: `--export-hashes` is required before crackable Hashcat `5500`/`5600` lines are emitted (default off); audit `started` is committed before listeners start and finalization failure is fail-closed; `--duration 0` waits for SIGINT/SIGTERM. `config validate` checks a YAML config.
 
 ### 5.13 `adioe-scenarios` — adversary emulation runner (emulate, Phase 3)
 
-`list`, `run <scenario.yaml>` (calls registered operate capabilities via the shared capability registry, sequence/assert/cleanup steps, requires engagement workspace + `--authorized`), `report`. Used to generate telemetry for detection validation.
+`list [--json]`, `run <scenario.yaml> -w <workspace> --authorized [--dry-run] [--confirm]` (calls registered operate capabilities via the shared capability registry, sequence/assert/cleanup steps; requires engagement workspace + `--authorized`), `report -w <workspace> [--json]`. Cleanup runs only for executed steps (including on failure); destructive YAML steps (`confirm: true`) execute only when flag-only CLI `--confirm` is also passed; reserved YAML arg keys (`w`, `workspace`, `authorized`, `confirm`, `dry-run`) are rejected. Used to generate telemetry for detection validation.
 
 ### 5.14 `adioe-capscope` — capture analysis (investigate, Phase 3)
 
-`pcap ingest <file>`, `sessions`, `events`, `timeline`, `find`, `report`. Uses Manticore message/PDU decoders for SMB1/SMB2, DCE/RPC, Kerberos, SPNEGO/NTLM, LLMNR, NBT/NBNS; adds its own PCAP reader, TCP stream reassembly and sessionization.
+`pcap ingest <file> -w <workspace> [--json]`, `sessions`, `events`, `timeline`, `find [--protocol] [--type] [--contains]`, `report [--format md/html/json/yaml/csv] [-o <file>]`. Uses Manticore decoders for SMB2 headers, DCE/RPC PDUs and per-stream context maps, Kerberos AS/TGS requests/replies and UDP/88/464, SPNEGO/NTLM identity metadata, LLMNR/NBNS response answers; adds its own bounded PCAP/PCAPNG reader (classic PCAP, PCAPNG, 32-bit link types including SLL2), interval-based TCP reassembly with modular sequence wraparound, sessionization, and ACT-001–009. Ingestion enforces packet/flow/stream/event/total-input/global-reassembled-byte budgets (default 128 MiB) fail-closed. `--fail-on` exits 10 on ingest and report.
 
 ---
 
@@ -286,7 +297,7 @@ Allowed imports:
 
 Forbidden everywhere: importing `third_party/manticore` outside `internal/adapters`; modifying Manticore; cross-imports between packs (except `scenarios` → `operate` registry).
 
-### 6.2 Repository layout (planned)
+### 6.2 Repository layout (current, simplified)
 
 ```
 AD-IOE/
@@ -309,7 +320,7 @@ AD-IOE/
     adioe-relayops/main.go
     adioe-decoy/main.go
     adioe-scenarios/main.go
-    adioe/main.go                 # optional launcher (later)
+    # optional adioe launcher remains Post-1.0
   internal/
     cli/                          # shared flags, auth flags, output, exit codes
     core/
@@ -335,10 +346,12 @@ AD-IOE/
       operate/…
       emulate/…
       utility/…
-  scenario-lib/                   # built-in scenario YAML (Phase 3)
+  scenario-lib/                   # built-in scenario YAML
   testdata/                       # fixtures for tests (synthetic + small real samples)
-  third_party/manticore/          # upstream copy (added by maintainer; do not edit)
-  scripts/                        # build/release helper scripts (later)
+  third_party/manticore/          # upstream copy (read-only; do not edit)
+  scripts/                        # reproducible release/SBOM packaging script
+  assets/                         # theme-aware SVG logos and mark
+  THIRD_PARTY_NOTICES.md          # upstream license notices
 ```
 
 ### 6.3 Go module and dependencies
@@ -370,7 +383,9 @@ Directory suffix: `.adioe/` (e.g., `case01.adioe/`, `eng01.adioe/`).
   vault.bin           # optional encrypted secret vault (only with --save-secrets)
 ```
 
-`workspace.json` (schema v1 sketch):
+On POSIX platforms the workspace root is created/tightened to `0700`, workspace/manifest/audit
+files and sensitive exports are `0600` (via atomic temp-file helpers where applicable), and
+Windows relies on NTFS ACLs. `workspace.json` (schema v1 sketch):
 
 ```json
 {
@@ -401,7 +416,7 @@ Directory suffix: `.adioe/` (e.g., `case01.adioe/`, `eng01.adioe/`).
 
 `manifest.jsonl` record: `{artifact_id, kind, source, original_path, stored_path, sha256, size, ingested_at, collected_by, tool, tool_version, meta}`.
 
-`audit.jsonl` record: `{seq, ts, actor, workspace_id, capability_id, profile, mutation, targets, pinned_endpoints, args_redacted, authorization_ref, result, duration_ms, artifacts, prev_hash, hash}`. `pinned_endpoints` records the actual resolved `Addr:Port` endpoints used by `oprun.ExecutePinned`; `result="panic"` is recorded when a callback panics (recovered and returned as exit 1). `hash = SHA-256(canonical JSON of record without hash)`, and `prev_hash` is the previous record's `hash` (genesis = 64 zeros). `adioe-workspace verify` re-hashes all manifest entries and recomputes the chain; any mismatch exits 4.
+`audit.jsonl` record: `{seq, ts, actor, workspace_id, capability_id, profile, mutation, targets, pinned_endpoints, args_redacted, authorization_ref, result, duration_ms, artifacts, prev_hash, hash}`. `pinned_endpoints` records the actual resolved `Addr:Port` endpoints used by `oprun.ExecutePinned`; `result="panic"` is recorded when a callback panics (recovered and returned as exit 1). `hash = SHA-256(canonical JSON of record without hash)`, and `prev_hash` is the previous record's `hash` (genesis = 64 zeros). Appends use OS advisory file locks (`flock`/`LockFileEx`) and extend the chain from the validated tail record in O(1) time (with mismatch recovery/validation). SQLite runs in WAL mode; artifact ingestion streams each file once into a `0600` temp file with full-SHA-256 content-addressed dedup; manifest paths reject symlinks/escapes. `adioe-workspace verify` re-hashes all manifest entries, recomputes the audit chain, opens SQLite read-only for `integrity_check`, runs `PRAGMA foreign_key_check`, and cross-checks every `finding_evidence.artifact_id` against the manifest; any mismatch exits 4. Audit suffix truncation and semantically valid database rewrites still require an external signed checkpoint (Post-1.0 deferred).
 
 ### 7.3 Entity model (SQLite)
 
@@ -496,10 +511,11 @@ The policy gate (`internal/core/policy`) wraps every invocation:
 
 - Credentials and secrets stay in memory by default; no automatic persistence.
 - `--save-secrets` stores them in `vault.bin` (format `ADIOEV2\n`), encrypted with AES-256-GCM using a key derived via Argon2id from a passphrase prompted interactively with `golang.org/x/term.ReadPassword` (never a plain command-line flag). The v2 header stores Argon2id `time`, `memKiB`, and `threads` in the AAD-authenticated header (bounded before derivation); `ADIOEV1\n` envelopes remain decrypt-compatible; writes are atomic `0600` via `internal/core/fsutil` and derived keys are zeroed. Wired into explicit secret outputs (`adforensics`/`adops` exports, `adops dcsync`/`gmsa`, `kerbops` ticket/roast outputs, `adcsops` cert/key/PKINIT outputs, `ticketkit` hash/convert/gpp with `-w`).
+- Credentials can be supplied via `--password-env NAME`, `--password-stdin`, or `--password-prompt` (hidden `x/term.ReadPassword`), keeping them out of process arguments; ticketkit secrets likewise require `--stdin` or a hidden prompt and positional secrets are rejected. `x/term.ReadPassword` is never used for destructive `--confirm` prompts.
 - Reports redact secret material; `Secrets` capabilities mark data as `SecretRef` rather than raw values.
-- Explicit secret export commands (`export-secrets`, `hash` outputs, ticket dumps) require explicit flags (`--export-secrets` / `-o`), are recorded in the audit log (metadata only), and write files with 0600 permissions.
-- Decoy/listener NTLM capture emits crackable Hashcat `5500`/`5600` lines only with explicit `--export-hashes` (default off; metadata/challenge only). `relayops relay --export-hashes` writes Manticore-rendered lines to an atomic `0600` file (default `<workspace>/exports/relay-hashes.txt`).
-- Audit log and manifest never contain secrets; command lines recorded with secret flags redacted.
+- Explicit secret export commands (`export-secrets`, `hash`/`gpp` outputs, ticket dumps) require explicit invocation/output paths (`-o`/`--out`), are recorded in the audit log with redacted arguments (metadata only), and write files with `0600` permissions using the shared atomic helpers where applicable.
+- Decoy/listener NTLM capture emits crackable Hashcat `5500`/`5600` lines only with explicit `--export-hashes` (default off; metadata/challenge only). `relayops relay --export-hashes` writes Manticore-rendered lines (`Credential.Hashcat()`) to an atomic `0600` file (default `<workspace>/exports/relay-hashes.txt`, override `--hashcat-output`).
+- Audit log and manifest never contain secrets; command lines recorded with secret flags redacted, boolean switches preserved, and positional ticketkit secrets masked.
 
 ---
 
@@ -525,8 +541,8 @@ Rules are Go types implementing a common interface, with metadata (ID, title, se
 | AD-EXP-012 | sIDHistory present on principals | Medium | — |
 | AD-EXP-013 | ms-DS-MachineAccountQuota > 0 | Medium | — |
 | AD-EXP-014 | Password age above threshold for non-machine accounts | Low/Medium | — |
-| AD-EXP-015 | Trust hygiene (SID filtering/quarantine disabled) — later | Medium | — |
-| AD-EXP-016 | LAPS not deployed / readable password attributes — backlog | Low | — |
+| AD-EXP-015 | Trust hygiene: inbound/bidirectional external or forest trust without quarantine (SID filtering) | Medium | T1134.005 |
+| AD-EXP-016 | LAPS not deployed or LAPS password attribute readable | Low | T1555 |
 
 ### 9.2 Persistence — registry & AD — Phase 1/2
 
@@ -552,15 +568,15 @@ Rules are Go types implementing a common interface, with metadata (ID, title, se
 
 | Rule ID | Check | Severity |
 |---|---|---|
-| ADCS-001 | ESC1 — template permits enrollee-supplied subject + client-auth + low-priv enrollment | High |
-| ADCS-002 | ESC2 — any-purpose / no EKU template usable for auth | High |
+| ADCS-001 | ESC1 — template permits enrollee-supplied subject + client-auth; low-priv enrollment is checked when present; manager approval / RA signature gating downgrades to Low | High |
+| ADCS-002 | ESC2 — any-purpose / no EKU template usable for auth; approval/RA-signature gating downgrades to Low | High |
 | ADCS-003 | ESC3 — enrollment agent template/rights | High |
 | ADCS-004 | ESC4 — template ACL writable by low-priv principals | High |
 | ADCS-005 | ESC5 — CA/PKI object ACL writable | High |
 | ADCS-006 | ESC6 — EDITF_ATTRIBUTESUBJECTALTNAME2 flag on CA | High |
 | ADCS-007 | ESC7 — CA management rights (ManageCA/ManageCertificates) | High |
 | ADCS-008 | ESC8 — HTTP enrollment endpoint exposed / NTLM relay surface | Medium/High |
-| ADCS-009 | ESC9/ESC10/ESC11 and newer ESC family checks (data-driven) | varies |
+| ADCS-009 | ESC9/ESC10/ESC11 data-driven checks (NO_SECURITY_EXTENSION + enrollee subject, weak cert binding, unencrypted ICertPassage RPC) | High |
 
 ### 9.4 Activity (capture / sensor / live) — Phase 3
 
@@ -593,21 +609,21 @@ Exact thresholds are configuration; ATT&CK mappings are finalized per rule durin
 
 | Adapter | Manticore packages | Produces (model) |
 |---|---|---|
-| `adapters/offline/ntds` | `windows/database/ese`, `windows/database/ntds`, `crypto/{nt,lm,rc4,aes/*,md4}` | accounts, hashes (secret refs), history, extended attributes |
+| `adapters/offline/ntds` | `windows/database/ese`, `windows/database/ntds`, `crypto/{nt,lm,rc4,aes/*,md4}` | accounts, hashes (secret refs), history, extended attributes incl. adminCount, full-SID keys, structured panic recovery |
 | `adapters/offline/bootkey` | `windows/registry/regf` | boot key material (secret) |
 | `adapters/offline/samlsa` | `windows/registry/regf`, `crypto/{rc4,aes/*,md4,dcc,dcc2}` | local accounts/hashes, LSA secrets, cached creds |
 | `adapters/offline/hive` | `windows/registry/regf`, `windows/registry`, `windows/registry/regfile` | registry keys/values, deleted items, persistence candidates |
 | `adapters/offline/keycred` | `windows/keycredentiallink/...`, `windows/cng/bcrypt/...` | key credentials, device/owner metadata |
-| `adapters/offline/gmsa` | `windows/activedirectory/attributes`, `crypto/nt` | gMSA password metadata/secret refs |
+| `adapters/offline/gmsa` | `windows/activedirectory/attributes`, `crypto/nt` | gMSA password metadata/secret refs (previous-password presence and interval ticks surfaced) |
 | `adapters/offline/dsrepl` | `windows/activedirectory/replication/dsrepl` | replication metadata entities |
 | `adapters/offline/dpapi` | (new code) + `crypto/pkcs7`, backup key material | DPAPI blob decryption (glue G4) |
-| `adapters/acl` | `windows/ms-dtyp`, `winacl` | ACL/ACE entities, SIDs, effective rights inputs |
+| `adapters/acl` | `windows/ms-dtyp`, `winacl` | ACL/ACE entities, SIDs, effective rights inputs; domain-NC-scoped DCSync, WriteProperty GUID classification, ObjectType-aware deny/effective rights, path-local graph search |
 | `adapters/directory` | `network/ldap` + `objects`, `schema`, `ldap_attributes`, `network/kerberos/v5`, `network/dns` | AD snapshot entities, ACLs, RBCD, keycred, templates, DCs |
-| `adapters/kerberos` | `network/kerberos/v5` + `attacks`, `credcache/{ccache,keytab,kirbi}`, `sfu`, `mskile`, `pkinit`, `pac`, `gssapi`, `crypto/spnego` | tickets, TGT/TGS results, forged tickets, caches |
+| `adapters/kerberos` | `network/kerberos/v5` + `attacks`, `credcache/{ccache,keytab,kirbi}`, `sfu`, `mskile`, `pkinit`, `pac`, `gssapi`, `crypto/spnego` | tickets, TGT/TGS results, forged tickets, caches; PKINIT KDC trust anchors/pinning, `KRB5CCNAME` fallback, realm-KDC and pinned KDC resolvers |
 | `adapters/smb` | `network/smb/{client,fingerprint,common/*}`, `network/smb/smb_v10/*`, `network/smb/smb_v20/*` | share/session/file data, SMB posture, server/sensor wrappers |
 | `adapters/rpc` | `network/dcerpc/v5/{client,pdu,rpcserver,transport/*}`, `ms-protocols/{msproto,ms-srvs,ms-samr,ms-scmr,ms-rrp,ms-drsr,ms-tsch,ms-icpr}`, `interfaces/catalog`, `interfaces/*`, `network/dcerpc/v4` | RPC results, endpoint listings, catalog labels, server wrappers |
 | `adapters/naming` | `network/llmnr/*`, `network/netbios/{nbns,nbt,nbdgm}` | name-service events/handlers wrappers |
-| `adapters/capture` | SMB/RPC/Kerberos/SPNEGO/LLMNR/NetBIOS message packages + new PCAP reader/reassembly | network session/event entities |
+| `adapters/capture` | Manticore SMB2 header, DCE/RPC PDU, SPNEGO/NTLM, Kerberos/LLMNR/NBNS decoders + ADIOE bounded PCAP/PCAPNG reader/interval reassembly | network session/event entities, activity telemetry inputs |
 | `adapters/winutil` | `windows/errors/{nt_status,hresult,win32}`, `windows/guid`, `windows/kerberos/serviceprincipalname`, `windows/filesystem`, `windows/fileflags`, `network/{ip,dns,tcp}`, `encoding/{utf16,ascii}`, `utils`, `logger` | typed helpers, error lookup, IP/scope checks |
 
 ### 10.3 Complete utilization ledger (everything except IBM i)
@@ -721,32 +737,32 @@ These are the capabilities Manticore does not provide; they are implemented in `
 | G4 | DPAPI | Retrieve/unwrap domain backup key via MS-BKRP (`interfaces/.../3dde7c30...`); decrypt DPAPI masterkeys and blobs (user password/SID keys); offline decrypt command using recovered backup key. | backupkey interface functions, `crypto/pkcs7`, new AES/HMAC glue |
 | G5 | gMSA read workflow | LDAP query for `msDS-ManagedPassword` on gMSA objects; parse via `attributes.ParseManagedPasswordBlob`; derive NT hash; record permission requirement and secret handling. | `network/ldap`, `activedirectory/attributes`, `crypto/nt` |
 | G6 | ADCS engine | Enumerate templates/CAs via LDAP; ESC rule checks (data-driven); CSR generation; request via `ms-icpr.Request` over `\cert`; PFX/cert handling; chain into PKINIT → TGT → UnPAC. Web enrollment is backlog. | `network/ldap`, `ms-icpr`, `crypto/pkcs7`/PFX, `windows/cng/bcrypt`, `kerberos` PKINIT + UnPAC |
-| G7 | ACL / attack-path engine | Parse SDs (LDAP/SMB/NTDS) through winacl into ACE entities; compute effective rights (inheritance, object-type GUIDs, control bits); dangerous-ACE rules; DCSync-rights detection; principal-to-principal path search; baseline diff of ACLs. | `winacl`, `windows/ms-dtyp`, `network/ldap`, `ese` |
-| G8 | Extended NTDS attribute projection | Use `ese` row API to read additional AD attributes beyond `ntds.Dump`'s fixed set (SPNs, pwdLastSet, lastLogonTimestamp, delegation, sIDHistory, adminCount, ACL blobs, key credentials, userAccountControl semantics, gMSA refs) and map into entities. | `windows/database/ese`, `windows/ms-dtyp` |
+| G7 | ACL / attack-path engine | Parse SDs (LDAP/SMB/NTDS) through winacl into ACE entities; compute effective rights (inheritance, object-type GUIDs, control bits, deny-wins); dangerous-ACE rules; domain-NC-scoped DCSync and WriteProperty GUID classification; path-local principal-to-principal path search; baseline diff of ACLs. | `winacl`, `windows/ms-dtyp`, `network/ldap`, `ese` |
+| G8 | Extended NTDS attribute projection | Use `ese` row API to read additional AD attributes beyond `ntds.Dump`'s fixed set (SPNs, pwdLastSet, lastLogonTimestamp, sIDHistory, adminCount via `ATTj589974`, userPrincipalName) with full-SID entity keys, trailing-RID byte-order handling, and parser panic recovery. | `windows/database/ese`, `windows/ms-dtyp` |
 | G9 | Registry persistence semantics & rules | Artifact-aware rules and timeline normalization over hive data (see §9.2), including deleted/recovered keys and TxLog states. | `regf`, core rules |
-| G10 | Capture ingestion | Custom stdlib PCAP/PCAPNG reader; TCP stream reassembly; sessionization; Manticore message/PDU parsers; event extraction and activity rules. | Manticore message packages + ADIOE PCAP/reassembly glue (D-018) |
+| G10 | Capture ingestion | Custom stdlib bounded PCAP/PCAPNG reader (32-bit link types including SLL2 276); interval-based modular-sequence TCP reassembly; resource budgets (default 128 MiB reassembled); sessionization; Manticore SMB2/DCE-RPC/SPNEGO-NTLM/Kerberos/LLMNR/NBNS decoders; event extraction and activity rules. | Manticore message packages + ADIOE PCAP/reassembly glue (D-018, D-030, D-032) |
 | G11 | EVTX offline parser | Offline Windows Event Log parsing (event records, XML/JSON) — backlog after Phase 3; live event log reads come from Manticore's eventlog interfaces. | New code |
-| G12 | Platform core | Workspace store & migrations, manifest hashing, hash-chained audit, capability registry, policy gate, scope checker, vault (Argon2id + AES-256-GCM), redaction, report renderers, CLI framework. | stdlib + `modernc.org/sqlite` + `x/crypto` |
-| G13 | Server sensor & relay orchestration | Wire SMB/RPC/LLMNR/NBNS servers, capture handlers, SPNEGO acceptor and relay seams into configured listeners; event schema; relay target loop with policy checks. | SMB servers, `rpcserver`, `llmnr`, `nbns`, `spnego`, relay seams |
+| G12 | Platform core | Workspace store (schema v2, WAL) & migrations, single-pass atomic manifest ingest with full-SHA-256 dedup, hash-chained audit with OS advisory locks and O(1) tail append, read-only verification (FK/evidence/symlink checks), capability registry, fail-closed policy gate with pinned resolved endpoints (incl. pinned KDC resolver), vault v2 (`ADIOEV2` Argon2id + AES-256-GCM, v1 decrypt compatibility), redaction, report renderers (md/html/json/yaml/csv), global CLI flags/exit codes, credential input helpers. | stdlib + `modernc.org/sqlite` + `x/crypto` + `x/term` |
+| G13 | Server sensor & relay orchestration | Wire pre-bound SMB/RPC/LLMNR/NBNS servers with fail-closed pre-effect audit, capture handlers, SPNEGO acceptor and relay seams into configured listeners; explicit LLMNR/NBNS bind/name allowlists; event schema; relay target loop with policy checks, dedup, configurable service name, and default-off Hashcat export gating. | SMB servers, `rpcserver`, `llmnr`, `nbns`, `spnego`, relay seams |
 
 ---
 
 ## 12. Testing, fixtures, CI
 
-- **Unit tests**: every adapter, rule, policy gate, vault, audit chain and renderer. No live network calls in unit tests.
-- **Fixture strategy** (blueprints already exist in Manticore's tests):
-  - Synthetic ESE database builder (as in `ntds/dump_test.go`) for NTDS projection tests.
-  - Synthetic registry hive builders (as in `regf` tests) for boot-key/SAM/LSA/persistence vectors.
-  - Fixed test vectors cross-validated against Impacket/pypykatz outputs for PEK/hash decryption, boot key, SAM, LSA and DPAPI.
-  - Golden vectors for Kerberos/ticket conversion, GPP, DCC/DCC2, keycredentiallink blobs.
-  - Fake transports / in-memory pipe dialers (pattern from Manticore's SMB/RPC tests) for `netenum`/`adops`/`adcsops` workflows.
-  - Small PCAP fixtures for `capscope`.
-- **Rule tests**: each rule has positive, negative and boundary fixtures; rule metadata (ID/severity/ATT&CK) asserted.
-- **Security invariants tests**: policy gate denies mutating capabilities in `investigate` profile; scope enforcement on DNS-resolved IPs, exclusions and ports; pinned endpoints for wired callers; relay/coercion/decoy bind endpoint validation; secrets absent from reports/audit; manifest/audit tamper detection returns exit 4; vault encryption round-trip and wrong passphrase failure. Redirect/referral scope validation remains backlog.
-- **End-to-end fixture tests**: `triage`/`audit`/`diff`/`report` produce deterministic JSON/HTML/Markdown with normalized timestamps; snapshot tests.
-- **Integration tests**: env-gated (`ADIOE_INTEGRATION_*`) against lab AD/SMB/RPC endpoints; `-tags integration` or skip unless env vars set; never run by default.
-- **CI**: Linux/Windows/macOS build matrix (amd64/arm64 where feasible), `go vet`, unit tests with `CGO_ENABLED=0`, race tests for concurrency-sensitive core packages, binary artifact builds, checksums.
-- **Release**: GoReleaser (or `make release`) for per-platform archives of the bundles with SHA-256 sums; investigator bundle built without operate packages.
+- **Unit tests**: 81 `*_test.go` files cover adapters, rules, policy gate, vault (v2/custom params/v1 decrypt/key cleanup), workspace/audit chain/WAL/ingest/locks/verify, CLI globals/credentials/redaction, and renderers. No live network calls in default unit tests.
+- **Fixture strategy**:
+  - Synthetic ESE database builder (as in `ntds/dump_test.go`) for NTDS projection, AdminCount, full-SID and corrupt-input panic-recovery tests.
+  - Synthetic registry hive builders for boot-key/SAM/LSA/persistence vectors.
+  - Fixed/synthetic vectors for PEK/hash decryption, boot key, SAM, LSA, DPAPI (including HMAC-before-decrypt), ACL/SDDL GUIDs, keycredentiallink blobs, and gMSA metadata.
+  - Golden/round-trip tests for Kerberos/ticket conversion, GPP, DCC/DCC2, PKINIT trust configuration, and credential-source helpers.
+  - Fake transports/resolvers and in-memory pipe dialers for `netenum`/`adops`/`adcsops`/`kerbops` workflows, pinned endpoints and EPM port revalidation.
+  - Small synthetic classic PCAP/PCAPNG/TCP fixtures for `capscope` (link types incl. SLL2, wraparound, DCE context IDs, SMB2/DCE/NTLM/SPNEGO decoders, AS-REP/TGS-REP, LLMNR/NBNS answers, hostile limit/gap cases).
+- **Rule tests**: each rule has positive, negative and boundary fixtures; rule metadata (ID/severity/ATT&CK) asserted; ACT-006 conflict correlation, ACT-007 issued enctype and ACT-009 MS-EVEN6 opnum 6 covered.
+- **Security invariants tests**: mechanical import-boundary/investigator-linkage/no-direct-dial/IBM i exclusion tests; policy gate denies mutating capabilities in `investigate` profile; scope enforcement on DNS-resolved IPs, exclusions and ports; pinned endpoints for wired callers; relay/coercion/decoy bind endpoint validation; LLMNR bind/name allowlist validation; secrets absent from reports/audit; manifest/audit/symlink/FK/evidence tamper detection returns exit 4; vault round-trip/wrong passphrase/tamper/v1 compatibility; global CLI flags and exit 10 findings threshold; credential env/stdin/hidden prompt; audit lock concurrency and O(1) append/tamper checks. Redirect/referral scope validation and verified-TLS hostname dialing remain documented residuals.
+- **End-to-end fixture tests**: `triage`/`audit`/`diff`/`report` produce deterministic JSON/HTML/Markdown/YAML/CSV with normalized timestamps; snapshot tests; scenario cleanup/confirm/reserved-key tests; release-script SPDX/license/replacement-module invariants.
+- **Integration tests**: env-gated (`ADIOE_INTEGRATION_*`) against lab AD/SMB/RPC endpoints; a single env-gated live `adsnap` test exists today; never run by default.
+- **CI**: `.github/workflows/ci.yml` runs a Linux/Windows/macOS build/vet matrix with `CGO_ENABLED=0`, `go test -count=1 ./...` (includes boundary tests), and a race job covering `./internal/core/... ./internal/cli ./internal/packs/operate/internal/oprun ./internal/packs/operate/relayops ./internal/packs/emulate/... ./internal/adapters/smb ./internal/adapters/naming ./internal/adapters/capture`.
+- **Release**: `scripts/build-release.ps1` builds per-pillar bundles for six targets with `-trimpath -buildvcs=false`, SPDX 2.3 SBOM, `SHA256SUMS.txt`, third-party notices, deterministic/SourceDateEpoch archives with Unix executable modes, and an external signing-tool hook (`-RequireSigning`). `release.yml` uploads tagged artifacts; publishing and mandatory signing remain an open release-hardening item.
 
 ---
 
@@ -796,8 +812,18 @@ These are the capabilities Manticore does not provide; they are implemented in `
 - Documentation: README, user guide, cookbook, architecture, security/threat model, and updated decision log.
 - **Verified**: pure-Go build/vet/full default tests/import-boundary tests pass. Actual signed artifacts require maintainer signing credentials; live protocol validation requires an authorized lab.
 
+### Post-Phase-4 hardening (2026-12-26–30) — **implemented/validated offline**
+- Second-pass audit: structural read/write adapter split (read-only investigator linkage), mandatory pre-effect operate audit, policy target boundary with resolved/pinned endpoints, workspace schema v2, ACL/LDAP/keycred/ADCS/report/capture fixes.
+- Phase 1 hardening: scenario cleanup/confirm safety, plain-TCP LDAP NTLM sealing, DPAPI HMAC order, `ICertPassage` validation, atomic `0600`/`0700` helpers, Manticore `TargetedKerberoast`, reproducible SPDX/zip release packaging, listener pre-bind/relay cleanup, report escaping/provenance, bounded capture parsing, and pinned operate endpoints.
+- Third-pass review: PKINIT trust policy, fail-closed decoy/scenario audit/cleanup, dynamic EPM version port revalidation, LLMNR bind/name allowlists, atomic private writes, transactional snapshots, non-positional ticketkit secrets, RBCD clear confirmation, and release SBOM fixes.
+- Pre-Test Batch A (`D-033`): ACL context/GUID semantics, workspace verification/WAL/single-pass ingest/OS audit locks, credential input and redaction hardening, Kerberos `KRB5CCNAME`/`--realm-kdc`/pinned KDC resolver and SMB/RPC/DRSR/LDAP wiring, ADCS approval fields, offline NTDS AdminCount/full SID/panic recovery, expanded CI race matrix.
+- Pre-Test Batch B (`D-032`): vault v2, global CLI/YAML/`--save-secrets`/`--fail-on` wiring across all 14 binaries, capture decoder modernization and activity-rule accuracy, relay dedup/service name/raw TCP RPC/pinned+panic audit, default-off Hashcat export gating.
+- **Verified**: pure-Go build/vet/full/shuffled tests, race matrix, module verification, boundary tests, release packaging checks, and `third_party/manticore` read-only check pass. Live lab validation and signed artifacts remain environment activities; the release publish/signing gate remains open.
+
 ### Post-1.0 optional backlog
 - Offline EVTX parsing (G11), optional `adioe` launcher, additional curated admin workflows, and a third-party rule plugin API.
+- Deferred Post-1.0 sub-items: verified-LDAPS/StartTLS pinning upstream, fully incremental PCAP/PCAPNG streaming + `capscope` event-sink migration + CLI capture limits + `if_tsresol`, SARIF 2.1.0 renderer, and externally anchored signed audit checkpoints.
+- Open SDK/feature expansions: LLMNR IPv6/TCP, SMB fingerprint, DCE/RPC v4, SMB3 encryption/multichannel/DFS/re-auth relay, DRSUAPI replication forensics/NGC/supplemental credentials, NBNS NodeStatus/TCPServer, read-only local group/registry ACL/backup wrappers, and Netlogon `ms-nrpc` trust/DC topology enumeration; plus the release workflow publish/sign gate.
 
 ---
 
@@ -855,6 +881,7 @@ These are the capabilities Manticore does not provide; they are implemented in `
 | D-030 | Phase 1 hardening: shared LDAP session helper (`directory/internal/ldapcore`) enables NTLM sealing for plain-TCP non-anonymous binds and preserves logical hostname for pinned SPN/NTLM TargetName; secret/evidence outputs use atomic `0600`/`0700` helpers; scenario YAML destructive steps require both YAML `confirm:true` and flag-only CLI `--confirm`; scenario reserved keys are rejected; capture parsing is resource-bounded including a global 128 MiB reassembled-byte budget (full incremental streaming parser, capscope event-sink migration, CLI limit flags, and PCAPNG `if_tsresol` deferred Post-1.0). |
 | D-031 | Public repository identity is `github.com/Ganron007/AD-IOE`; the Go module path matches that canonical path. AD-IOE is distributed under the MIT License, with Manticore and winacl MIT notices retained. |
 | D-032 | Pre-Test Batch B hardening: vault format v2 (`ADIOEV2\n`) stores bounded AAD-authenticated Argon2id params and remains v1-decrypt-compatible with atomic `0600` writes and key zeroing; all 14 binaries honor the global CLI contract (`--debug`/`--quiet`/`--no-color`/`--save-secrets`/`--fail-on`) with exit 10 findings thresholds and YAML reports (SARIF 2.1.0 deferred); capture parsing uses Manticore SMB2/DCE-RPC/PDU/SPNEGO-NTLM decoders with correct PTYPE labels, wide link types, modular TCP wraparound, AS-REP/TGS-REP decoding, per-stream DCE context maps, and `Manticore/crypto/md4`; activity rules ACT-006/007/009 correlate answers, use issued ticket enctypes, and detect MS-EVEN6 opnum 6; relay dedups attempts (`--no-dedup`), supports configurable service names, `--transport tcp` raw RPC, pinned-endpoint/panic audit records, and default-off Hashcat export gating (`--export-hashes`, atomic `0600` relay export). |
+| D-033 | Pre-Test Batch A hardening: offline NTDS keys use full standard SIDs with `adminCount` (`ATTj589974`) projection and parser panic recovery; credential input adds `--password-env`/`--password-stdin`/`--password-prompt` (hidden `x/term.ReadPassword` restricted to credentials and vault passphrases, never `--confirm`) with type-aware redaction; Kerberos adds `KRB5CCNAME` fallback, repeatable `--realm-kdc REALM=HOST`, and a pinned KDC resolver that fails unmapped realms closed, wired through SMB/RPC/DRSR/LDAP; workspace uses WAL, single-pass atomic full-SHA-256 ingest, O(1) tail audit append with OS advisory locks, and fail-closed read-only verification (symlink rejection, SQLite integrity, FK check, finding-evidence-to-manifest check; external signed checkpoints deferred Post-1.0); ACL evaluation scopes DCSync to domain-NC allow, non-inherit-only ACEs, classifies WriteProperty GUIDs, and uses ObjectType-aware rights/path-local visited sets; ADCS-001/002 project manager-approval/RA-signature gating; CI race matrix covers core/CLI/oprun/relayops/emulate/SMB/naming/capture. |
 
 ---
 
@@ -867,3 +894,6 @@ These are the capabilities Manticore does not provide; they are implemented in `
 5. Offline EVTX parsing (G11) remains post-1.0.
 6. **Resolved:** `adsnap --read-gmsa` remains an opt-in, audited Investigate read.
 7. **Resolved:** destructive confirmation is flag-only (`--confirm`) for deterministic non-interactive automation; no TTY prompt is used.
+8. **Resolved:** credential secrets use `--password-env`, `--password-stdin`, or hidden `--password-prompt` (`ticketkit` secrets use `--stdin`/hidden prompt); `x/term.ReadPassword` is never used for `--confirm`.
+9. **Resolved:** verified-LDAPS/StartTLS pinning uses the Option A interim (resolved-address validation at authorization, logical-hostname dial with documented DNS-rebinding residual); separate TLS `ServerName`/dial-host support is an upstream Manticore backlog request.
+10. **Resolved:** opt-in `--save-secrets` stores explicit secret exports in vault v2 (`ADIOEV2`) via hidden passphrase prompts; default outputs omit secret material.
