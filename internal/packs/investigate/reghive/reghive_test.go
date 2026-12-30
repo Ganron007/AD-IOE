@@ -82,11 +82,19 @@ func TestTriageWithWorkspace(t *testing.T) {
 	if res.ManifestEntries != 1 {
 		t.Fatalf("manifest entries = %d, want 1", res.ManifestEntries)
 	}
+	audit, err := w.AuditEntries()
+	if err != nil || len(audit) != 1 || audit[0].CapabilityID != "investigate.reghive.triage" {
+		t.Fatalf("audit=%+v err=%v", audit, err)
+	}
 	store, err := corews.OpenStore(w.DBPath())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer store.Close()
+	sn, ok, err := store.LatestSnapshotOfKind("registry")
+	if err != nil || !ok || sn.Kind != "registry" {
+		t.Fatalf("registry snapshot missing: ok=%v err=%v", ok, err)
+	}
 	findings, err := store.Findings()
 	if err != nil || len(findings) != 1 || findings[0].RuleID != "REG-PER-001" {
 		t.Fatalf("stored findings: %+v err=%v", findings, err)

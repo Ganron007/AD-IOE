@@ -161,14 +161,12 @@ func ConvertKirbiToCCache(inPath, outPath string) error {
 	if err != nil {
 		return fmt.Errorf("kerberos: export ccache: %w", err)
 	}
-	if err := fsutil.MkdirPrivate(filepath.Dir(outPath)); err != nil {
-		return fmt.Errorf("kerberos: prepare ccache directory: %w", err)
+	blob, err := cc.Marshal()
+	if err != nil {
+		return fmt.Errorf("kerberos: encode ccache: %w", err)
 	}
-	if err := cc.Save(outPath); err != nil {
+	if err := fsutil.WriteFileAtomic0600(outPath, blob); err != nil {
 		return fmt.Errorf("kerberos: write ccache: %w", err)
-	}
-	if err := fsutil.SecureExistingFile(outPath); err != nil {
-		return fmt.Errorf("kerberos: secure ccache: %w", err)
 	}
 	return nil
 }

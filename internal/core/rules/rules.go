@@ -16,10 +16,12 @@ type Context struct {
 	Now      time.Time
 }
 
-// Hit is one rule match produced by a rule check function.
+// Hit is one rule match produced by a rule check function. An optional
+// Severity overrides the rule's default severity for gated or contextual hits.
 type Hit struct {
-	Subject model.Entity
-	Details map[string]any
+	Subject  model.Entity
+	Details  map[string]any
+	Severity model.Severity
 }
 
 // RuleSpec describes a rule and its check function.
@@ -79,10 +81,14 @@ func (r Rule) Evaluate(ctx Context) []model.Finding {
 		if h.Subject.Type == "" || h.Subject.Key == "" || len(h.Subject.EvidenceRefs) == 0 {
 			continue
 		}
+		severity := r.spec.Severity
+		if h.Severity != "" && h.Severity.Valid() {
+			severity = h.Severity
+		}
 		f := model.Finding{
 			RuleID:          r.spec.ID,
 			Title:           r.spec.Title,
-			Severity:        r.spec.Severity,
+			Severity:        severity,
 			Confidence:      r.spec.Confidence,
 			AttackTechnique: r.spec.AttackTechnique,
 			Entities:        []model.EntityRef{{Type: h.Subject.Type, Key: h.Subject.Key}},

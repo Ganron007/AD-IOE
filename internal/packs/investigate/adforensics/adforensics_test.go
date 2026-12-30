@@ -450,11 +450,11 @@ func TestTriageAndWorkspaceAndExportSecrets(t *testing.T) {
 	}
 	// Audit record appended and chain still valid.
 	audit, err := w.AuditEntries()
-	if err != nil || len(audit) != 1 || audit[0].CapabilityID != "investigate.adforensics.export-secrets" {
+	if err != nil || len(audit) != 2 || audit[0].CapabilityID != "investigate.adforensics.triage" || audit[1].CapabilityID != "investigate.adforensics.export-secrets" {
 		t.Fatalf("audit entries: %+v err=%v", audit, err)
 	}
 	res, err = w.Verify()
-	if err != nil || !res.OK || res.AuditEntries != 1 {
+	if err != nil || !res.OK || res.AuditEntries != 2 {
 		t.Fatalf("verify after export: err=%v res=%+v", err, res)
 	}
 }

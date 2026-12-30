@@ -65,8 +65,11 @@ func TestAdopsPolicyAndDryRun(t *testing.T) {
 	if code, _, _ := run(t, append([]string{"rbcd", "write", "--target", "CN=SQL01,DC=lab,DC=local", "--sid", "S-1-5-21-1-2-3-1001"}, common...)...); code != cli.ExitOK {
 		t.Fatalf("rbcd write dry-run exit=%d", code)
 	}
-	if code, _, _ := run(t, append([]string{"rbcd", "clear", "--target", "CN=SQL01,DC=lab,DC=local"}, common...)...); code != cli.ExitOK {
-		t.Fatalf("rbcd clear dry-run exit=%d", code)
+	if code, _, _ := run(t, append([]string{"rbcd", "clear", "--target", "CN=SQL01,DC=lab,DC=local"}, common...)...); code != cli.ExitPolicyDenied {
+		t.Fatalf("rbcd clear without confirm exit=%d", code)
+	}
+	if code, _, _ := run(t, append([]string{"rbcd", "clear", "--confirm", "--target", "CN=SQL01,DC=lab,DC=local"}, common...)...); code != cli.ExitOK {
+		t.Fatalf("rbcd clear confirmed dry-run exit=%d", code)
 	}
 
 	// gMSA dry-run.

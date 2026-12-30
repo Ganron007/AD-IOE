@@ -2,10 +2,12 @@ package workspace
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -112,20 +114,29 @@ func (w *Workspace) AppendAudit(rec AuditRecord) (AuditRecord, error) {
 	}
 	defer unlock()
 
-	existing, err := readAudit(w.AuditPath())
+	last, ok, err := readLastAuditRecord(w.AuditPath())
 	if err != nil {
 		return AuditRecord{}, err
 	}
-	if err := validateAuditChain(existing); err != nil {
-		return AuditRecord{}, err
-	}
-	if len(existing) == 0 {
+	if !ok {
 		rec.Seq = 1
 		rec.PrevHash = zeroHash
 	} else {
-		last := existing[len(existing)-1]
+		if last.Seq <= 0 {
+			return AuditRecord{}, fmt.Errorf("audit: invalid last sequence %d", last.Seq)
+		}
+		if strings.TrimSpace(last.WorkspaceID) == "" || last.WorkspaceID != w.WorkspaceID {
+			return AuditRecord{}, fmt.Errorf("audit: last record workspace_id %q does not match %q", last.WorkspaceID, w.WorkspaceID)
+		}
 		if last.Hash == "" {
 			return AuditRecord{}, fmt.Errorf("audit: last record (seq %d) has no hash", last.Seq)
+		}
+		expected, herr := computeAuditHash(last)
+		if herr != nil {
+			return AuditRecord{}, fmt.Errorf("audit: last record hash: %w", herr)
+		}
+		if !strings.EqualFold(last.Hash, expected) {
+			return AuditRecord{}, fmt.Errorf("audit: last record hash mismatch at seq %d", last.Seq)
 		}
 		rec.Seq = last.Seq + 1
 		rec.PrevHash = last.Hash
@@ -171,6 +182,65 @@ func (w *Workspace) AuditEntries() ([]AuditRecord, error) {
 		return nil, fmt.Errorf("workspace: nil")
 	}
 	return readAudit(w.AuditPath())
+}
+
+// readLastAuditRecord reads only the final non-empty log record from the tail
+// of audit.jsonl, allowing AppendAudit to extend the hash chain in O(1) time
+// without re-reading or re-hashing the entire history. Verify still audits the
+// complete chain.
+func readLastAuditRecord(auditPath string) (AuditRecord, bool, error) {
+	f, err := os.Open(auditPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return AuditRecord{}, false, nil
+		}
+		return AuditRecord{}, false, fmt.Errorf("audit: open: %w", err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return AuditRecord{}, false, fmt.Errorf("audit: stat: %w", err)
+	}
+	const blockSize = int64(64 * 1024)
+	const maxRecordLine = int64(4 * 1024 * 1024)
+	var tail []byte
+	pos := info.Size()
+	for pos > 0 {
+		n := blockSize
+		if pos < n {
+			n = pos
+		}
+		start := pos - n
+		chunk := make([]byte, n)
+		if _, err := f.ReadAt(chunk, start); err != nil && err != io.EOF {
+			return AuditRecord{}, false, fmt.Errorf("audit: tail read: %w", err)
+		}
+		tail = append(chunk, tail...)
+		trimmed := bytes.TrimRight(tail, " \t\r\n")
+		if len(trimmed) > 0 {
+			if idx := bytes.LastIndexByte(trimmed, '\n'); idx >= 0 {
+				line := bytes.TrimSpace(trimmed[idx+1:])
+				var rec AuditRecord
+				if err := json.Unmarshal(line, &rec); err != nil {
+					return AuditRecord{}, false, fmt.Errorf("audit: last record: %w", err)
+				}
+				return rec, true, nil
+			}
+			if start == 0 {
+				line := bytes.TrimSpace(trimmed)
+				var rec AuditRecord
+				if err := json.Unmarshal(line, &rec); err != nil {
+					return AuditRecord{}, false, fmt.Errorf("audit: last record: %w", err)
+				}
+				return rec, true, nil
+			}
+		}
+		if int64(len(tail)) > maxRecordLine {
+			return AuditRecord{}, false, fmt.Errorf("audit: last record exceeds %d bytes", maxRecordLine)
+		}
+		pos = start
+	}
+	return AuditRecord{}, false, nil
 }
 
 func readAudit(auditPath string) ([]AuditRecord, error) {
@@ -223,24 +293,4 @@ func validateAuditChain(records []AuditRecord) error {
 	return nil
 }
 
-// acquireWorkspaceLock provides a small cross-process critical section for the
-// read-last/append operation. The lock is a directory because mkdir is atomic
-// on every supported platform. Stale locks are recoverable after a crash.
-func acquireWorkspaceLock(path string) (func(), error) {
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		if err := os.Mkdir(path, 0o700); err == nil {
-			return func() { _ = os.Remove(path) }, nil
-		} else if !os.IsExist(err) {
-			return nil, fmt.Errorf("audit: acquire lock: %w", err)
-		}
-		if info, err := os.Stat(path); err == nil && time.Since(info.ModTime()) > 30*time.Second {
-			_ = os.RemoveAll(path)
-			continue
-		}
-		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("audit: lock acquisition timed out")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
+

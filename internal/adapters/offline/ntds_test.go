@@ -136,6 +136,7 @@ func buildNTDSFixture(t *testing.T, pwdLastSet time.Time) []byte {
 		tLeaf(tCatColumn(16, 263, colTypeLong, 0, "ATTq589920")),         // pwdLastSet
 		tLeaf(tCatColumn(16, 264, colTypeBin, 0, "ATTr590433")),          // sIDHistory
 		tLeaf(tCatColumn(16, 265, colTypeText, cpUnicode, "ATTm590595")), // servicePrincipalName
+		tLeaf(tCatColumn(16, 266, colTypeLong, 0, "ATTj589974")),         // adminCount
 	})
 	data := tBuildPage(0x03, 0, [][]byte{
 		tLeaf(tTaggedRecord(map[uint32][]byte{256: mustHexOffline(t, vecPekList)})),
@@ -149,6 +150,7 @@ func buildNTDSFixture(t *testing.T, pwdLastSet time.Time) []byte {
 			263: testutilU64(timeToFiletime(pwdLastSet)),
 			264: []byte{1, 2, 3, 4},
 			265: tUtf16("MSSQLSvc/sql.lab.local:1433"),
+			266: tU32(1),
 		})),
 	})
 	out := append([]byte(nil), hdr...)
@@ -184,6 +186,12 @@ func TestLoadNTDSExtended(t *testing.T) {
 	if a.SAMAccountName != "Administrator" || a.RID != 1000 {
 		t.Fatalf("unexpected account: %+v", a)
 	}
+	if a.SID != "S-1-5-21-1-2-3-1000" {
+		t.Fatalf("SID = %q, want S-1-5-21-1-2-3-1000", a.SID)
+	}
+	if a.AdminCount != 1 {
+		t.Fatalf("AdminCount = %d, want 1", a.AdminCount)
+	}
 	if a.NTHashHex() != vecExpectNT || a.LMHashHex() != vecExpectLM {
 		t.Fatalf("hashes: LM=%s NT=%s", a.LMHashHex(), a.NTHashHex())
 	}
@@ -197,8 +205,11 @@ func TestLoadNTDSExtended(t *testing.T) {
 		t.Fatalf("pwdLastSet = %s, want %s", a.PasswordLastSet, pwdSet)
 	}
 	ents := NTDSEntities(accounts, "art-ntds")
-	if len(ents) != 1 || ents[0].Type != "account" || ents[0].Key != "rid:1000" {
+	if len(ents) != 1 || ents[0].Type != "account" || ents[0].Key != "S-1-5-21-1-2-3-1000" {
 		t.Fatalf("unexpected entities: %+v", ents)
+	}
+	if ents[0].Data["sid"] != "S-1-5-21-1-2-3-1000" || ents[0].Data["rid"] != uint32(1000) || ents[0].Data["admin_count"] != uint32(1) {
+		t.Fatalf("unexpected entity data: %+v", ents[0].Data)
 	}
 	for _, secretKey := range []string{"nt_hash", "lm_hash", "NTHash", "LMHash"} {
 		if _, exists := ents[0].Data[secretKey]; exists {
@@ -214,6 +225,22 @@ func TestLoadNTDSExtended(t *testing.T) {
 		t.Fatalf("ese.Open: %v", err)
 	}
 	_ = db.Close()
+}
+
+func TestLoadNTDSCorruptReturnsError(t *testing.T) {
+	// Truncated / corrupt ESE input must return an error, not panic.
+	for i, data := range [][]byte{
+		[]byte("not an ese database"),
+		[]byte{0xef, 0xcd, 0xab, 0x89},
+	} {
+		path := writeTempBytes(t, "corrupt.dit", data)
+		if _, err := LoadNTDS(path, mustHexOffline(t, vecBootKey)); err == nil {
+			t.Fatalf("case %d: corrupt NTDS returned no error", i)
+		}
+	}
+	if sid, ok := formatNTDSSID(mustHexOffline(t, vecSID)); !ok || sid != "S-1-5-21-1-2-3-1000" {
+		t.Fatalf("formatNTDSSID = %q, %v", sid, ok)
+	}
 }
 
 func writeTempBytes(t *testing.T, name string, data []byte) string {

@@ -30,8 +30,67 @@ var sensitiveFlags = map[string]bool{
 	"cpassword":    true,
 }
 
+// nonSensitiveFlags is an explicit allowlist for public flag names that happen
+// to contain a secret-looking substring or take no secret value. Boolean input
+// switches must never swallow the following argument.
+var nonSensitiveFlags = map[string]bool{
+	"include-keycred": true,
+	"include-history": true,
+	"save-secrets":    true,
+	"password-env":    true, // env var name, not the value
+	"password-stdin":  true,
+	"password-prompt": true,
+	"no-color":        true,
+	"dry-run":         true,
+	"authorized":      true,
+	"confirm":         true,
+	"json":            true,
+	"quiet":           true,
+	"debug":           true,
+	"ldaps":           true,
+	"starttls":        true,
+	"insecure":        true,
+	"insecure-pkinit": true,
+	"kerberos":        true,
+	"pkinit-cert":     true, // certificate path is public, private key is sensitive
+	"pkinit-kdc-cert": true,
+	"pkinit-ca":       true,
+}
+
+// booleanFlags records known boolean switch names so RedactArgs never treats
+// the token after them as a flag value. Unknown sensitive flags still default
+// to consuming a value.
+var booleanFlags = map[string]bool{
+	"all":             true,
+	"authorized":      true,
+	"confirm":         true,
+	"debug":           true,
+	"dry-run":         true,
+	"help":            true,
+	"include-history": true,
+	"include-keycred": true,
+	"insecure":        true,
+	"insecure-pkinit": true,
+	"json":            true,
+	"k":               true,
+	"kerberos":        true,
+	"ldaps":           true,
+	"no-color":        true,
+	"no-pac":          true,
+	"password-prompt": true,
+	"password-stdin":  true,
+	"prefer-rc4":      true,
+	"quiet":           true,
+	"save-secrets":    true,
+	"starttls":        true,
+	"stdin":           true,
+}
+
 func isSensitiveFlag(name string) bool {
 	name = strings.ToLower(strings.TrimSpace(name))
+	if nonSensitiveFlags[name] || booleanFlags[name] {
+		return false
+	}
 	if sensitiveFlags[name] {
 		return true
 	}
@@ -47,16 +106,22 @@ func isSensitiveFlag(name string) bool {
 
 // RedactArgs returns a copy of args with values of sensitive flags replaced by
 // "***". It handles both "--flag value" and "--flag=value" forms (single or
-// double dash) and leaves the input slice untouched.
+// double dash), preserves boolean flags and their following arguments, redacts
+// known positional-secret commands, and leaves the input slice untouched.
 func RedactArgs(args []string) []string {
 	out := make([]string, len(args))
 	copy(out, args)
+	var positional []int
 	for i := 0; i < len(out); i++ {
 		arg := out[i]
 		if arg == "--" {
+			for j := i + 1; j < len(out); j++ {
+				positional = append(positional, j)
+			}
 			break
 		}
 		if !strings.HasPrefix(arg, "-") || arg == "-" {
+			positional = append(positional, i)
 			continue
 		}
 		trimmed := strings.TrimLeft(arg, "-")
@@ -71,10 +136,34 @@ func RedactArgs(args []string) []string {
 			}
 			continue
 		}
-		if isSensitiveFlag(strings.ToLower(trimmed)) && i+1 < len(out) {
+		name := strings.ToLower(trimmed)
+		if isSensitiveFlag(name) && i+1 < len(out) {
 			out[i+1] = "***"
 			i++
 		}
 	}
+	redactPositionalSecrets(out, positional)
 	return out
+}
+
+// redactPositionalSecrets masks positional secret operands for commands that
+// historically accepted them (ticketkit gpp decrypt <cpassword> and
+// ticketkit hash <password>) so legacy audit records cannot leak them.
+func redactPositionalSecrets(args []string, positional []int) {
+	for j := 0; j < len(positional); j++ {
+		tok := strings.ToLower(args[positional[j]])
+		if tok == "gpp" && j+1 < len(positional) && strings.ToLower(args[positional[j+1]]) == "decrypt" {
+			if j+2 < len(positional) {
+				args[positional[j+2]] = "***"
+			}
+			return
+		}
+		if tok == "hash" {
+			// Do not mask the "hash" subcommand itself, only its operand.
+			if j+1 < len(positional) {
+				args[positional[j+1]] = "***"
+			}
+			return
+		}
+	}
 }

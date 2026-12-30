@@ -175,7 +175,7 @@ func capabilityTargetKinds(cmd string) []string {
 	return []string{"smb"}
 }
 
-func auditReadResult(w *corews.Workspace, cmd, host string, args []string, result string) {
+func auditReadResult(w *corews.Workspace, cmd, host string, args []string, result string) error {
 	cap := readCapability(cmd, capabilityTargetKinds(cmd))
 	rec := corews.AuditRecord{
 		CapabilityID: cap.ID, Mutation: string(cap.Mutation), Profile: w.Profile,
@@ -184,11 +184,24 @@ func auditReadResult(w *corews.Workspace, cmd, host string, args []string, resul
 	if w.Authorization != nil {
 		rec.AuthorizationRef = w.Authorization.Reference
 	}
-	_, _ = w.AppendAudit(rec)
+	if _, err := w.AppendAudit(rec); err != nil {
+		return fmt.Errorf("audit: %w", err)
+	}
+	return nil
 }
 
-func auditRead(w *corews.Workspace, cmd, host string, args []string) {
-	auditReadResult(w, cmd, host, args, "ok")
+func auditRead(w *corews.Workspace, cmd, host string, args []string, stderr io.Writer) error {
+	if err := auditReadResult(w, cmd, host, args, "ok"); err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return err
+	}
+	return nil
+}
+
+func auditReadFailure(w *corews.Workspace, cmd, host string, args []string, stderr io.Writer) {
+	if err := auditReadResult(w, cmd, host, args, "error"); err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+	}
 }
 
 func timeoutFlag(fs *flag.FlagSet, dst *time.Duration) {
@@ -217,11 +230,13 @@ func runSMBInfo(args []string, stdout, stderr io.Writer) int {
 	}
 	info, err := smb.Probe(pinned.DialHost(), *port, timeout)
 	if err != nil {
-		auditReadResult(w, "info", host, args, "error")
+		auditReadFailure(w, "info", host, args, stderr)
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return cli.ExitError
 	}
-	auditRead(w, "info", host, args)
+	if aerr := auditRead(w, "info", host, args, stderr); aerr != nil {
+		return cli.ExitError
+	}
 	if *asJSON {
 		_ = cli.WriteJSON(stdout, info)
 		return cli.ExitOK
@@ -256,13 +271,15 @@ func runSMBShares(args []string, stdout, stderr io.Writer) int {
 	if code != cli.ExitOK {
 		return code
 	}
-	shares, err := smb.ListShares(pinned.DialHost(), *port, smb.Credentials{Domain: auth.Domain, User: auth.User, Password: auth.Password, Hashes: auth.Hashes}, timeout)
+	shares, err := smb.ListShares(pinned.DialHost(), *port, smbCredentials(auth, host), timeout)
 	if err != nil {
-		auditReadResult(w, "shares", host, args, "error")
+		auditReadFailure(w, "shares", host, args, stderr)
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return cli.ExitError
 	}
-	auditRead(w, "shares", host, args)
+	if aerr := auditRead(w, "shares", host, args, stderr); aerr != nil {
+		return cli.ExitError
+	}
 	if *asJSON {
 		_ = cli.WriteJSON(stdout, shares)
 		return cli.ExitOK
@@ -300,13 +317,15 @@ func runSMBLs(args []string, stdout, stderr io.Writer) int {
 	if code != cli.ExitOK {
 		return code
 	}
-	entries, err := smb.ListDir(pinned.DialHost(), *port, smb.Credentials{Domain: auth.Domain, User: auth.User, Password: auth.Password, Hashes: auth.Hashes}, share, path, *pattern, timeout)
+	entries, err := smb.ListDir(pinned.DialHost(), *port, smbCredentials(auth, host), share, path, *pattern, timeout)
 	if err != nil {
-		auditReadResult(w, "ls", host, args, "error")
+		auditReadFailure(w, "ls", host, args, stderr)
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return cli.ExitError
 	}
-	auditRead(w, "ls", host, args)
+	if aerr := auditRead(w, "ls", host, args, stderr); aerr != nil {
+		return cli.ExitError
+	}
 	if *asJSON {
 		_ = cli.WriteJSON(stdout, entries)
 		return cli.ExitOK
@@ -344,13 +363,15 @@ func runSMBGet(args []string, stdout, stderr io.Writer) int {
 	if code != cli.ExitOK {
 		return code
 	}
-	n, err := smb.GetFile(pinned.DialHost(), *port, smb.Credentials{Domain: auth.Domain, User: auth.User, Password: auth.Password, Hashes: auth.Hashes}, share, remote, *out, timeout)
+	n, err := smb.GetFile(pinned.DialHost(), *port, smbCredentials(auth, host), share, remote, *out, timeout)
 	if err != nil {
-		auditReadResult(w, "get", host, args, "error")
+		auditReadFailure(w, "get", host, args, stderr)
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return cli.ExitError
 	}
-	auditRead(w, "get", host, args)
+	if aerr := auditRead(w, "get", host, args, stderr); aerr != nil {
+		return cli.ExitError
+	}
 	fmt.Fprintf(stdout, "downloaded %d bytes to %s\n", n, *out)
 	return cli.ExitOK
 }

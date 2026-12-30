@@ -89,3 +89,21 @@ func TestExecutePinnedDryRunSkipsResolution(t *testing.T) {
 		t.Fatalf("audit = %+v err=%v", audit, err)
 	}
 }
+
+func TestExecutePinnedMapsCallbackPolicyDenial(t *testing.T) {
+	w := testWorkspace(t)
+	var errOut bytes.Buffer
+	code := ExecutePinned(Spec{
+		Capability: testCapability(), WorkspaceDir: w.Path(), Authorized: true,
+		Endpoints: []policy.Endpoint{{Host: "127.0.0.1", Port: 445}},
+	}, io.Discard, &errOut, func(*corews.Workspace, []policy.Endpoint) (string, []string, error) {
+		return "", nil, &policy.DenialError{Reason: "dynamic port outside scope"}
+	})
+	if code != cli.ExitPolicyDenied {
+		t.Fatalf("callback policy denial exit=%d want 3 stderr=%q", code, errOut.String())
+	}
+	audit, err := w.AuditEntries()
+	if err != nil || len(audit) != 2 || audit[0].Result != "started" || audit[1].Result != "error" {
+		t.Fatalf("audit = %+v err=%v", audit, err)
+	}
+}

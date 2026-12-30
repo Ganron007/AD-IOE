@@ -19,35 +19,47 @@ import (
 
 // Well-known AD extended-right GUIDs used by the analysis engine.
 const (
-	GUIDReplicationGetChanges               = "1131f6aa-9c07-11d1-f79f-00c04fc2dcd2"
-	GUIDReplicationGetChangesAll            = "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2"
-	GUIDReplicationGetChangesFiltered       = "89e95b76-444d-4c62-991a-0facbeda640c"
-	GUIDUserForceChangePassword             = "00299570-246d-11d0-a768-00aa006e0529"
-	GUIDUserChangePassword                  = "ab721a53-1e2f-11d0-9819-00aa0040529b"
-	GUIDCertificateEnrollment               = "0e10c968-78fb-11d2-90d4-00c04f79dc55"
-	GUIDCertificateAutoEnrollment           = "a05b8cc2-17bc-4802-a710-e7c15ab866a2"
-	GUIDDSReplicationSynchronize            = "1131f6ab-9c07-11d1-f79f-00c04fc2dcd2"
-	GUIDReanimateTombstones                 = "45ec5156-db7e-47bb-b53f-dbeb2d03c40f"
-	GUIDDSWriteAccountRestrictions          = "4c164200-20c0-11d0-a768-00aa006e0529"
-	GUIDDSReadAccountRestrictions           = "5f202010-79a5-11d0-9020-00c04fc2d4cf"
-	GUIDValidatedWriteToSPN                 = "f3a64788-5306-11d1-a9c5-0000f80367c1"
-	GUIDAllExtendedRights                   = "00000000-0000-0000-0000-000000000000"
-	AccessAllowedType                 uint8 = 0x00
+	GUIDReplicationGetChanges         = "1131f6aa-9c07-11d1-f79f-00c04fc2dcd2"
+	GUIDReplicationGetChangesAll      = "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2"
+	GUIDReplicationGetChangesFiltered = "89e95b76-444d-4c62-991a-0facbeda640c"
+	GUIDUserForceChangePassword       = "00299570-246d-11d0-a768-00aa006e0529"
+	GUIDUserChangePassword            = "ab721a53-1e2f-11d0-9819-00aa0040529b"
+	GUIDCertificateEnrollment         = "0e10c968-78fb-11d2-90d4-00c04f79dc55"
+	GUIDCertificateAutoEnrollment     = "a05b8cc2-17bc-4802-a710-e7c15ab866a2"
+	GUIDDSReplicationSynchronize      = "1131f6ab-9c07-11d1-f79f-00c04fc2dcd2"
+	GUIDReanimateTombstones           = "45ec5156-db7e-47bb-b53f-dbeb2d03c40f"
+	GUIDDSWriteAccountRestrictions    = "4c164200-20c0-11d0-a768-00aa006e0529"
+	GUIDDSReadAccountRestrictions     = "5f202010-79a5-11d0-9020-00c04fc2d4cf"
+	GUIDValidatedWriteToSPN           = "f3a64788-5306-11d1-a9c5-0000f80367c1"
+	GUIDAllExtendedRights             = "00000000-0000-0000-0000-000000000000"
+	// Attribute schemaIDGUIDs for abuse-relevant DS-Write-Property ACEs.
+	GUIDDSKeyCredentialLink                         = "5b47d60f-6090-40b2-9f37-2a4de88f3063"
+	GUIDDSAllowedToActOnBehalfOfOtherIdentity       = "3f78c3e5-f79a-46bd-a0b8-9d18116ddc79"
+	GUIDDSServicePrincipalName                      = "f3a64788-5306-11d1-a9c5-0000f80367c1"
+	GUIDDSMember                                    = "bf9679c0-0de6-11d0-a285-00aa003049e2"
+	GUIDDSUserAccountControl                        = "bf967a68-0de6-11d0-a285-00aa003049e2"
+	GUIDDSScriptPath                                = "bf9679a8-0de6-11d0-a285-00aa003049e2"
+	AccessAllowedType                         uint8 = 0x00
 )
 
 var extendedRightNames = map[string]string{
-	GUIDReplicationGetChanges:         "DS-Replication-Get-Changes",
-	GUIDReplicationGetChangesAll:      "DS-Replication-Get-Changes-All",
-	GUIDReplicationGetChangesFiltered: "DS-Replication-Get-Changes-In-Filtered-Set",
-	GUIDUserForceChangePassword:       "User-Force-Change-Password",
-	GUIDUserChangePassword:            "User-Change-Password",
-	GUIDCertificateEnrollment:         "Certificate-Enrollment",
-	GUIDCertificateAutoEnrollment:     "Certificate-AutoEnrollment",
-	GUIDDSReplicationSynchronize:      "DS-Replication-Synchronize",
-	GUIDReanimateTombstones:           "Reanimate-Tombstones",
-	GUIDDSWriteAccountRestrictions:    "DS-Write-Account-Restrictions",
-	GUIDDSReadAccountRestrictions:     "DS-Read-Account-Restrictions",
-	GUIDValidatedWriteToSPN:           "Validated-Write-To-Service-Principal-Name",
+	GUIDReplicationGetChanges:                 "DS-Replication-Get-Changes",
+	GUIDReplicationGetChangesAll:              "DS-Replication-Get-Changes-All",
+	GUIDReplicationGetChangesFiltered:         "DS-Replication-Get-Changes-In-Filtered-Set",
+	GUIDUserForceChangePassword:               "User-Force-Change-Password",
+	GUIDUserChangePassword:                    "User-Change-Password",
+	GUIDCertificateEnrollment:                 "Certificate-Enrollment",
+	GUIDCertificateAutoEnrollment:             "Certificate-AutoEnrollment",
+	GUIDDSReplicationSynchronize:              "DS-Replication-Synchronize",
+	GUIDReanimateTombstones:                   "Reanimate-Tombstones",
+	GUIDDSWriteAccountRestrictions:            "DS-Write-Account-Restrictions",
+	GUIDDSReadAccountRestrictions:             "DS-Read-Account-Restrictions",
+	GUIDValidatedWriteToSPN:                   "Validated-Write-To-Service-Principal-Name",
+	GUIDDSKeyCredentialLink:                   "msDS-KeyCredentialLink",
+	GUIDDSAllowedToActOnBehalfOfOtherIdentity: "msDS-AllowedToActOnBehalfOfOtherIdentity",
+	GUIDDSMember:                              "member",
+	GUIDDSUserAccountControl:                  "userAccountControl",
+	GUIDDSScriptPath:                          "scriptPath",
 }
 
 // ExtendedRightName returns a friendly name for a well-known extended right.
@@ -217,7 +229,29 @@ func ACEIsAllow(t uint8) bool {
 	return false
 }
 
-// ClassifyACE fills derived rights/danger flags on an ACE.
+// IsDomainNCContext reports whether an ACE applies to a domain naming-context
+// root, the only object on which DS-Replication rights grant DCSync. ObjectType
+// is used when projected by the directory adapter; a DN made exclusively of
+// DC= components is also accepted so raw ACL parsing remains usable.
+func IsDomainNCContext(objectType, objectDN string) bool {
+	if strings.EqualFold(strings.TrimSpace(objectType), "domain") {
+		return true
+	}
+	dn := strings.TrimSpace(objectDN)
+	if dn == "" {
+		return false
+	}
+	for _, rdn := range strings.Split(dn, ",") {
+		part := strings.TrimSpace(rdn)
+		if !strings.HasPrefix(strings.ToLower(part), "dc=") {
+			return false
+		}
+	}
+	return true
+}
+
+// ClassifyACE fills derived rights/danger flags on an ACE. DCSync is only set
+// when the ACE is an allow, is not inherit-only, and targets a domain NC root.
 func ClassifyACE(a *ACE) {
 	a.Rights = RightNames(a.Mask)
 	a.ExtendedRightName = ExtendedRightName(a.ExtendedRightGUID)
@@ -225,13 +259,15 @@ func ClassifyACE(a *ACE) {
 	a.Dangerous = false
 	var reasons []string
 	if ACEIsAllow(a.TypeValue) {
+		domainNC := IsDomainNCContext(a.ObjectType, a.ObjectDN)
+		guid := strings.ToLower(strings.TrimSpace(a.ExtendedRightGUID))
 		// GenericAll, WriteDACL, WriteOwner, GenericWrite and broad WriteProperty
 		// give a trustee control over the object.
 		if a.Mask&rights.RIGHT_GENERIC_ALL != 0 {
 			reasons = append(reasons, "GenericAll")
-			// GenericAll covers every extended right, including the
-			// replication rights when held on a domain object.
-			a.DCSync = true
+			if !a.InheritOnly && domainNC {
+				a.DCSync = true
+			}
 		}
 		if a.Mask&rights.RIGHT_WRITE_DAC != 0 {
 			reasons = append(reasons, "WriteDACL")
@@ -245,22 +281,41 @@ func ClassifyACE(a *ACE) {
 		if a.Mask&rights.RIGHT_DS_WRITE_PROPERTY_EXTENDED != 0 && !a.InheritOnly {
 			reasons = append(reasons, "WriteExtendedProperty")
 		}
+		if a.Mask&rights.RIGHT_DS_WRITE_PROPERTY != 0 {
+			switch guid {
+			case GUIDDSKeyCredentialLink:
+				reasons = append(reasons, "WriteKeyCredentialLink")
+			case GUIDDSAllowedToActOnBehalfOfOtherIdentity:
+				reasons = append(reasons, "WriteRBCD")
+			case GUIDDSServicePrincipalName:
+				reasons = append(reasons, "WriteSPN")
+			case GUIDDSMember:
+				reasons = append(reasons, "WriteMember")
+			case GUIDDSUserAccountControl:
+				reasons = append(reasons, "WriteUserAccountControl")
+			case GUIDDSScriptPath:
+				reasons = append(reasons, "WriteScriptPath")
+			}
+		}
 		if a.Mask&rights.RIGHT_DS_CONTROL_ACCESS != 0 {
-			switch strings.ToLower(a.ExtendedRightGUID) {
+			switch guid {
 			case GUIDReplicationGetChanges:
-				a.DCSync = true
 				reasons = append(reasons, "DS-Replication-Get-Changes")
+				if !a.InheritOnly && domainNC {
+					a.DCSync = true
+				}
 			case GUIDReplicationGetChangesAll:
-				a.DCSync = true
 				reasons = append(reasons, "DS-Replication-Get-Changes-All")
-			case "":
+				if !a.InheritOnly && domainNC {
+					a.DCSync = true
+				}
+			case "", GUIDAllExtendedRights:
 				// Control-access without an object type applies to all extended
 				// rights (AllExtendedRights), which includes DCSync on a domain.
-				a.DCSync = true
 				reasons = append(reasons, "AllExtendedRights")
-			case GUIDAllExtendedRights:
-				a.DCSync = true
-				reasons = append(reasons, "AllExtendedRights")
+				if !a.InheritOnly && domainNC {
+					a.DCSync = true
+				}
 			case GUIDUserForceChangePassword:
 				reasons = append(reasons, "ForceChangePassword")
 			case GUIDValidatedWriteToSPN:
@@ -268,9 +323,6 @@ func ClassifyACE(a *ACE) {
 			case GUIDDSWriteAccountRestrictions:
 				reasons = append(reasons, "WriteAccountRestrictions")
 			}
-		}
-		if a.Mask&rights.RIGHT_GENERIC_ALL != 0 && a.Mask&rights.RIGHT_DS_CONTROL_ACCESS != 0 {
-			a.DCSync = true
 		}
 	}
 	a.DangerousReasons = reasons
@@ -303,7 +355,9 @@ func EffectiveRights(aces []ACE, principalSIDs []string) map[string]uint32 {
 
 // EffectiveRightsForObject evaluates direct and inherited ACEs for one object
 // DN. Inherited ACEs are collected from ancestor DNs; InheritOnly entries do
-// not apply to the object itself. Deny bits remove matching allow bits.
+// not apply to the object itself. Object-type-scoped property ACEs are
+// evaluated per schema GUID so a scoped deny does not erase an unrelated
+// property allow (and vice versa). Deny wins for the matching GUID/bit.
 func EffectiveRightsForObject(aces []ACE, principalSIDs []string, objectDN string) map[string]uint32 {
 	sids := map[string]bool{}
 	for _, s := range principalSIDs {
@@ -311,7 +365,11 @@ func EffectiveRightsForObject(aces []ACE, principalSIDs []string, objectDN strin
 			sids[s] = true
 		}
 	}
-	var allow, deny uint32
+	var (
+		allowAny, denyAny uint32
+		allowByGUID       = map[string]uint32{}
+		denyByGUID        = map[string]uint32{}
+	)
 	for _, a := range aces {
 		if !sids[a.TrusteeSID] {
 			continue
@@ -324,14 +382,44 @@ func EffectiveRightsForObject(aces []ACE, principalSIDs []string, objectDN strin
 		if direct && a.InheritOnly {
 			continue
 		}
-		if ACEIsAllow(a.TypeValue) {
-			allow |= a.Mask
-		} else if a.TypeValue == acetype.ACE_TYPE_ACCESS_DENIED || a.TypeValue == acetype.ACE_TYPE_ACCESS_DENIED_OBJECT || a.TypeValue == acetype.ACE_TYPE_ACCESS_DENIED_CALLBACK || a.TypeValue == acetype.ACE_TYPE_ACCESS_DENIED_CALLBACK_OBJECT {
-			deny |= a.Mask
+		guid := strings.ToLower(strings.TrimSpace(a.ExtendedRightGUID))
+		if isZeroGUIDString(guid) {
+			guid = ""
+		}
+		isAllow := ACEIsAllow(a.TypeValue)
+		isDeny := a.TypeValue == acetype.ACE_TYPE_ACCESS_DENIED || a.TypeValue == acetype.ACE_TYPE_ACCESS_DENIED_OBJECT ||
+			a.TypeValue == acetype.ACE_TYPE_ACCESS_DENIED_CALLBACK || a.TypeValue == acetype.ACE_TYPE_ACCESS_DENIED_CALLBACK_OBJECT
+		if !isAllow && !isDeny {
+			continue
+		}
+		if guid == "" {
+			if isAllow {
+				allowAny |= a.Mask
+			} else {
+				denyAny |= a.Mask
+			}
+			continue
+		}
+		if isAllow {
+			allowByGUID[guid] |= a.Mask
+		} else {
+			denyByGUID[guid] |= a.Mask
 		}
 	}
-	// Deny always wins, independent of ACE order in the descriptor.
-	return map[string]uint32{objectDN: allow &^ deny}
+	// Unscoped allows/denies apply to every property. For each object-scoped
+	// tuple, combine its allow/deny with the unscoped bits; then union the
+	// effective property masks so one property-scoped deny cannot wipe an
+	// otherwise allowed property.
+	effective := allowAny &^ denyAny
+	for guid, guidAllow := range allowByGUID {
+		gAllow := allowAny | guidAllow
+		gDeny := denyAny | denyByGUID[guid]
+		effective |= gAllow &^ gDeny
+	}
+	// A GUID with only a deny does not grant anything; unscoped alternatives
+	// are already represented in allowAny, and explicit denies of one GUID do
+	// not clear other properties.
+	return map[string]uint32{objectDN: effective}
 }
 
 func isDescendantDN(child, parent string) bool {
@@ -391,33 +479,55 @@ func FindPaths(edges []GraphEdge, from, to string) [][]GraphEdge {
 		return nil
 	}
 	type state struct {
-		node string
-		path []GraphEdge
+		node    string
+		path    []GraphEdge
+		visited map[string]bool
 	}
-	queue := []state{{node: start}}
-	visited := map[string]bool{start: true}
+	queue := []state{{node: start, visited: map[string]bool{start: true}}}
 	var results [][]GraphEdge
+	seenPaths := map[string]bool{}
 	for len(queue) > 0 && len(results) < 16 {
 		cur := queue[0]
 		queue = queue[1:]
 		for _, e := range adj[cur.node] {
 			next := strings.ToLower(e.To)
-			if visited[next] {
+			if cur.visited[next] {
 				continue
 			}
 			path := append(append([]GraphEdge(nil), cur.path...), e)
 			if next == goal {
-				results = append(results, path)
+				key := pathKey(path)
+				if !seenPaths[key] {
+					seenPaths[key] = true
+					results = append(results, path)
+				}
 				continue
 			}
 			if len(path) >= 8 {
 				continue
 			}
-			visited[next] = true
-			queue = append(queue, state{node: next, path: path})
+			nextVisited := make(map[string]bool, len(cur.visited)+1)
+			for n := range cur.visited {
+				nextVisited[n] = true
+			}
+			nextVisited[next] = true
+			queue = append(queue, state{node: next, path: path, visited: nextVisited})
 		}
 	}
 	return results
+}
+
+func pathKey(path []GraphEdge) string {
+	var b strings.Builder
+	for _, e := range path {
+		b.WriteString(strings.ToLower(e.From))
+		b.WriteByte('\x1f')
+		b.WriteString(strings.ToLower(e.To))
+		b.WriteByte('\x1f')
+		b.WriteString(e.Right)
+		b.WriteByte('\x1e')
+	}
+	return b.String()
 }
 
 // DangerousACE returns true when mask/type/guid combination is privesc-relevant.

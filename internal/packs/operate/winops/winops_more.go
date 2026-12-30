@@ -55,8 +55,28 @@ func (c *hostCommon) rpcOptions() rpc.HostOpsOptions {
 	return c.rpcOptionsWithHost(strings.TrimSpace(c.target))
 }
 
+func authRealmKDCs(a cli.AuthFlags) map[string]string {
+	if len(a.RealmKDCs) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(a.RealmKDCs))
+	for realm, kdc := range a.RealmKDCs {
+		out[realm] = kdc
+	}
+	return out
+}
+
+func rpcOptionsFromAuth(a cli.AuthFlags, host, serverName string, port int) rpc.HostOpsOptions {
+	return rpc.HostOpsOptions{
+		Host: host, Port: port, Domain: a.Domain, User: a.User, Password: a.Password, Hashes: a.Hashes,
+		Kerberos: a.Kerberos, KDC: a.DC, Realm: strings.ToUpper(strings.TrimSpace(a.Domain)),
+		CCache: a.CCache, Kirbi: a.Kirbi, Keytab: a.Keytab, AESKey: a.AESKey, SPN: a.SPN,
+		ServerName: serverName, RealmKDCs: authRealmKDCs(a),
+	}
+}
+
 func (c *hostCommon) rpcOptionsWithHost(host string) rpc.HostOpsOptions {
-	return rpc.HostOpsOptions{Host: host, Port: c.port, Domain: c.auth.Domain, User: c.auth.User, Password: c.auth.Password, Hashes: c.auth.Hashes}
+	return rpcOptionsFromAuth(c.auth, host, strings.TrimSpace(c.target), c.port)
 }
 
 func (c *hostCommon) targetEndpoint() policy.Endpoint {
@@ -91,7 +111,12 @@ func coercionCallbackEndpoint(unc string) (policy.Endpoint, error) {
 }
 
 func (c *hostCommon) smbCredentials() smb.Credentials {
-	return smb.Credentials{Domain: c.auth.Domain, User: c.auth.User, Password: c.auth.Password, Hashes: c.auth.Hashes}
+	return smb.Credentials{
+		Domain: c.auth.Domain, User: c.auth.User, Password: c.auth.Password, Hashes: c.auth.Hashes,
+		Kerberos: c.auth.Kerberos, KDC: c.auth.DC, Realm: strings.ToUpper(strings.TrimSpace(c.auth.Domain)),
+		CCache: c.auth.CCache, Kirbi: c.auth.Kirbi, Keytab: c.auth.Keytab, AESKey: c.auth.AESKey,
+		SPN: c.auth.SPN, ServerName: strings.TrimSpace(c.target), RealmKDCs: authRealmKDCs(c.auth),
+	}
 }
 
 func runReg(args []string, stdout, stderr io.Writer) int {
@@ -433,7 +458,7 @@ func runAdminRead(kind string, args []string, stdout, stderr io.Writer) int {
 		if !ok {
 			return "", nil, fmt.Errorf("policy allowed target but returned no pinned endpoint")
 		}
-		ropts := rpcread.HostOpsOptions{Host: pinned.DialHost(), Port: c.port, Domain: c.auth.Domain, User: c.auth.User, Password: c.auth.Password, Hashes: c.auth.Hashes}
+		ropts := rpcread.HostOpsOptions(rpcOptionsFromAuth(c.auth, pinned.DialHost(), targetHost, c.port))
 		var value any
 		var err error
 		switch kind {
@@ -473,6 +498,10 @@ func runAdminRPC(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "error: --target and --interface are required")
 		return cli.ExitUsage
 	}
+	if *opnum > 0xffff {
+		fmt.Fprintln(stderr, "error: --opnum must fit in 16 bits")
+		return cli.ExitUsage
+	}
 	matches := rpcread.CatalogInterfaces(*iface)
 	if len(matches) == 0 {
 		fmt.Fprintf(stderr, "error: interface %q not found in catalog\n", *iface)
@@ -491,7 +520,7 @@ func runAdminRPC(args []string, stdout, stderr io.Writer) int {
 	pipe, opnumV := meta.Pipes[0], uint16(*opnum)
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   c.capability("operate.winops.admin.rpc", "Admin interface raw invocation: "+meta.Name, model.MutationDestructive, "critical"),
-		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun,
+		WorkspaceDir: c.wsDir, Authorized: c.authorized, Confirmed: c.confirmed, DryRun: c.dryRun,
 		Targets: []string{strings.TrimSpace(c.target)}, Endpoints: []policy.Endpoint{c.targetEndpoint()}, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
 		pinned, perr := pinnedFromApproved(approved)

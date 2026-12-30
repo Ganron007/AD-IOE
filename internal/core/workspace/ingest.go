@@ -10,10 +10,10 @@ import (
 	"strings"
 )
 
-// IngestFile copies srcPath into the workspace raw/ directory (content-addressed
-// prefix + original base name), then appends a manifest record. It returns the
-// stored Artifact (with generated ID and StoredPath). The copies are 0600
-// regular files; large files are streamed.
+// IngestFile streams srcPath once into a 0600 temporary file in raw/ while
+// computing its SHA-256, then atomically renames it to a full-SHA-256
+// content-addressed path and appends the manifest record. Existing content
+// with the same full SHA-256 is reused instead of copied twice.
 func (w *Workspace) IngestFile(srcPath, kind string, meta map[string]string) (Artifact, error) {
 	if w == nil {
 		return Artifact{}, fmt.Errorf("workspace: nil")
@@ -31,22 +31,70 @@ func (w *Workspace) IngestFile(srcPath, kind string, meta map[string]string) (Ar
 	if !info.Mode().IsRegular() {
 		return Artifact{}, fmt.Errorf("ingest: source is not a regular file")
 	}
-	sum, size, err := fileSHA256(srcPath)
-	if err != nil {
-		return Artifact{}, fmt.Errorf("ingest: hash source: %w", err)
-	}
-	base := filepath.Base(srcPath)
-	if base == "." || base == string(filepath.Separator) || base == "" {
-		base = "artifact.bin"
-	}
-	rel := "raw/" + sum[:16] + "-" + base
-	dst := filepath.Join(w.Path(), filepath.FromSlash(rel))
-	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+	rawDir := filepath.Join(w.Path(), "raw")
+	if err := os.MkdirAll(rawDir, 0o700); err != nil {
 		return Artifact{}, fmt.Errorf("ingest: create raw dir: %w", err)
 	}
-	if existing, err := os.Stat(dst); err != nil || existing.Size() != size {
-		if err := copyFile(srcPath, dst); err != nil {
-			return Artifact{}, fmt.Errorf("ingest: copy artifact: %w", err)
+	src, err := os.Open(srcPath)
+	if err != nil {
+		return Artifact{}, fmt.Errorf("ingest: open source: %w", err)
+	}
+	defer src.Close()
+
+	tmp, err := os.CreateTemp(rawDir, ".ingest-*")
+	if err != nil {
+		return Artifact{}, fmt.Errorf("ingest: create temp artifact: %w", err)
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return Artifact{}, fmt.Errorf("ingest: secure temp artifact: %w", err)
+	}
+	h := sha256.New()
+	written, err := io.Copy(tmp, io.TeeReader(src, h))
+	if err != nil {
+		_ = tmp.Close()
+		return Artifact{}, fmt.Errorf("ingest: stream artifact: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return Artifact{}, fmt.Errorf("ingest: sync temp artifact: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return Artifact{}, fmt.Errorf("ingest: close temp artifact: %w", err)
+	}
+	sum := hex.EncodeToString(h.Sum(nil))
+	base := sanitizeArtifactBase(filepath.Base(srcPath))
+	rel := "raw/" + sum + "-" + base
+	dst := filepath.Join(rawDir, sum+"-"+base)
+	reused := false
+	if existing, statErr := os.Lstat(dst); statErr == nil && existing.Mode().IsRegular() && existing.Size() == written {
+		if existingSum, _, hashErr := fileSHA256(dst); hashErr == nil && existingSum == sum {
+			_ = os.Remove(tmpName)
+			cleanup = false
+			reused = true
+		}
+	}
+	if !reused {
+		if err := os.Rename(tmpName, dst); err != nil {
+			// Windows does not replace an existing destination with Rename.
+			if removeErr := os.Remove(dst); removeErr == nil {
+				if renameErr := os.Rename(tmpName, dst); renameErr == nil {
+					cleanup = false
+				} else {
+					return Artifact{}, fmt.Errorf("ingest: commit artifact: %w", renameErr)
+				}
+			} else {
+				return Artifact{}, fmt.Errorf("ingest: commit artifact: %w", err)
+			}
+		} else {
+			cleanup = false
 		}
 	}
 	if err := os.Chmod(dst, 0o600); err != nil {
@@ -58,7 +106,7 @@ func (w *Workspace) IngestFile(srcPath, kind string, meta map[string]string) (Ar
 		OriginalPath: srcPath,
 		StoredPath:   rel,
 		SHA256:       sum,
-		Size:         size,
+		Size:         written,
 		Meta:         meta,
 	}
 	if err := w.AppendArtifact(&artifact); err != nil {
@@ -67,35 +115,20 @@ func (w *Workspace) IngestFile(srcPath, kind string, meta map[string]string) (Ar
 	return artifact, nil
 }
 
-func copyFile(src, dst string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
+func sanitizeArtifactBase(base string) string {
+	base = strings.TrimSpace(base)
+	if base == "" || base == "." || base == string(filepath.Separator) {
+		return "artifact.bin"
 	}
-	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
+	base = strings.ReplaceAll(base, "/", "_")
+	base = strings.ReplaceAll(base, "\\", "_")
+	if len(base) > 96 {
+		base = base[:96]
 	}
-	if err := out.Chmod(0o600); err != nil {
-		_ = out.Close()
-		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		_ = out.Close()
-		return err
-	}
-	if err := out.Sync(); err != nil {
-		_ = out.Close()
-		return err
-	}
-	return out.Close()
+	return base
 }
 
 // ComputeSHA256 returns the hex SHA-256 and size of a file.
 func ComputeSHA256(path string) (string, int64, error) {
 	return fileSHA256(path)
 }
-
-var _ = sha256.New
-var _ = hex.EncodeToString

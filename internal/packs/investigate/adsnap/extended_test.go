@@ -12,6 +12,14 @@ import (
 	corews "github.com/Ganron007/AD-IOE/internal/core/workspace"
 )
 
+func addTestArtifact(t *testing.T, w *corews.Workspace, id string) {
+	t.Helper()
+	a := corews.Artifact{ArtifactID: id, Kind: "ldap_snapshot", SHA256: strings.Repeat("a", 64)}
+	if err := w.AppendArtifact(&a); err != nil {
+		t.Fatalf("append artifact %s: %v", id, err)
+	}
+}
+
 func extEntity(typ, key string, data map[string]any) model.Entity {
 	return model.Entity{
 		Type: typ, Key: key, Name: key, Data: data,
@@ -21,6 +29,7 @@ func extEntity(typ, key string, data map[string]any) model.Entity {
 
 func TestExtendedSnapshotCommands(t *testing.T) {
 	w := testWS(t, "extended", corews.Scope{Hosts: []string{"dc01.lab.local"}})
+	addTestArtifact(t, w, "art-test")
 	entities := []model.Entity{
 		extEntity("account", "S-1-5-21-1-2-3-1105", map[string]any{
 			"sam_account_name": "alice", "sid": "S-1-5-21-1-2-3-1105", "enabled": true, "account_type": "user",
@@ -95,6 +104,8 @@ func TestExtendedSnapshotCommands(t *testing.T) {
 func TestDiffSavePersistsBaselineFindings(t *testing.T) {
 	base := testWS(t, "baseline", corews.Scope{Hosts: []string{"dc01.lab.local"}})
 	current := testWS(t, "current", corews.Scope{Hosts: []string{"dc01.lab.local"}})
+	addTestArtifact(t, base, "art-test")
+	addTestArtifact(t, current, "art-test")
 	acct := extEntity("account", "S-1-5-21-1-2-3-1105", map[string]any{
 		"sam_account_name": "alice", "sid": "S-1-5-21-1-2-3-1105", "enabled": true, "account_type": "user",
 	})

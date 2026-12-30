@@ -494,6 +494,7 @@ func runTriage(args []string, stdout, stderr io.Writer) int {
 		}
 		ws = w
 	}
+	var artifactIDs []string
 	ingest := func(path, kind, label string) (string, error) {
 		if path == "" {
 			return "", nil
@@ -503,6 +504,7 @@ func runTriage(args []string, stdout, stderr io.Writer) int {
 			if err != nil {
 				return "", err
 			}
+			artifactIDs = append(artifactIDs, art.ArtifactID)
 			return art.ArtifactID, nil
 		}
 		sha, _, err := corews.ComputeSHA256(path)
@@ -607,33 +609,18 @@ func runTriage(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "error: %v\n", err)
 			return cli.ExitError
 		}
-		snapID := fmt.Sprintf("adforensics-%d", time.Now().UTC().UnixNano())
-		if err := store.InsertSnapshot(model.Snapshot{ID: snapID, Kind: "adforensics", TakenAt: time.Now().UTC(), Meta: map[string]string{"source": "adforensics triage"}}); err != nil {
+		now := time.Now().UTC()
+		snapID := fmt.Sprintf("adforensics-%d", now.UnixNano())
+		if err := store.SaveSnapshot(model.Snapshot{ID: snapID, Kind: "adforensics", TakenAt: now, Meta: map[string]string{"source": "adforensics triage"}}, entities, findings); err != nil {
 			_ = store.Close()
 			fmt.Fprintf(stderr, "error: store snapshot: %v\n", err)
 			return cli.ExitError
 		}
-		for i := range entities {
-			entities[i].SnapshotID = snapID
-		}
-		for i := range findings {
-			findings[i].SnapshotID = snapID
-		}
-		for _, e := range entities {
-			if err := store.InsertEntity(e); err != nil {
-				_ = store.Close()
-				fmt.Fprintf(stderr, "error: store entity: %v\n", err)
-				return cli.ExitError
-			}
-		}
-		for _, f := range findings {
-			if _, err := store.InsertFinding(f); err != nil {
-				_ = store.Close()
-				fmt.Fprintf(stderr, "error: store finding: %v\n", err)
-				return cli.ExitError
-			}
-		}
 		_ = store.Close()
+		if _, err := ws.AppendAudit(corews.AuditRecord{CapabilityID: "investigate.adforensics.triage", Mutation: string(model.MutationRead), Profile: ws.Profile, ArgsRedacted: cli.RedactArgs(args), Result: "ok", Artifacts: artifactIDs}); err != nil {
+			fmt.Fprintf(stderr, "error: audit: %v\n", err)
+			return cli.ExitError
+		}
 		data, err := report.Build(ws)
 		if err != nil {
 			fmt.Fprintf(stderr, "error: %v\n", err)
@@ -765,14 +752,20 @@ func runExportSecrets(args []string, stdout, stderr io.Writer) int {
 		return cli.ExitError
 	}
 	if *workspaceDir != "" {
-		if w, err := corews.Open(*workspaceDir); err == nil {
-			_, _ = w.AppendAudit(corews.AuditRecord{
-				CapabilityID: "investigate.adforensics.export-secrets",
-				Mutation:     "read",
-				ArgsRedacted: cli.RedactArgs(args),
-				Result:       "ok",
-				Targets:      []string{*outPath},
-			})
+		w, werr := corews.Open(*workspaceDir)
+		if werr != nil {
+			fmt.Fprintf(stderr, "error: audit: open workspace: %v\n", werr)
+			return cli.ExitError
+		}
+		if _, aerr := w.AppendAudit(corews.AuditRecord{
+			CapabilityID: "investigate.adforensics.export-secrets",
+			Mutation:     "read",
+			ArgsRedacted: cli.RedactArgs(args),
+			Result:       "ok",
+			Targets:      []string{*outPath},
+		}); aerr != nil {
+			fmt.Fprintf(stderr, "error: audit: %v\n", aerr)
+			return cli.ExitError
 		}
 	}
 	fmt.Fprintf(stdout, "exported %d secret line(s) to %s\n", len(lines), *outPath)

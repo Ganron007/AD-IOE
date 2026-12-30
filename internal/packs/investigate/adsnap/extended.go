@@ -361,6 +361,7 @@ func buildACLContext(entities []model.Entity) aclContext {
 		case "ace":
 			a := acl.ACE{
 				ObjectDN: strField(e, "object_dn"), ObjectName: strField(e, "object_name"),
+				ObjectType: strField(e, "object_type"),
 				TrusteeSID: strField(e, "trustee_sid"), TrusteeName: strField(e, "trustee_name"),
 				TypeValue: uint8Number(e.Data["type_value"]), Mask: uint32Number(e.Data["mask"]),
 				ExtendedRightGUID:       strField(e, "extended_right_guid"),

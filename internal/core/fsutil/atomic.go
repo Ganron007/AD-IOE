@@ -10,16 +10,58 @@ import (
 )
 
 // MkdirPrivate creates dir (and parents) and tightens the leaf directory to
-// 0700 where the platform enforces POSIX mode bits.
+// 0700 where the platform enforces POSIX mode bits. Callers should use this
+// only when they intend to change the permissions of an existing target
+// directory; automatic output paths use mkdirAllPrivate with tightening
+// disabled for pre-existing directories.
 func MkdirPrivate(dir string) error {
+	return mkdirAllPrivate(dir, true)
+}
+
+func mkdirAllPrivate(dir string, tightenExisting bool) error {
 	if dir == "" || dir == "." {
 		return nil
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+	clean := filepath.Clean(dir)
+	var missing []string
+	for current := clean; ; current = filepath.Dir(current) {
+		info, err := os.Stat(current)
+		if err == nil {
+			if !info.IsDir() {
+				return fmt.Errorf("fsutil: %s is not a directory", current)
+			}
+			if tightenExisting && current == clean {
+				return os.Chmod(clean, 0o700)
+			}
+			break
+		}
+		if !os.IsNotExist(err) {
+			return err
+		}
+		missing = append(missing, current)
+		parent := filepath.Dir(current)
+		if parent == current {
+			break
+		}
 	}
-	if err := os.Chmod(dir, 0o700); err != nil && !os.IsNotExist(err) {
-		return err
+	for i := len(missing) - 1; i >= 0; i-- {
+		path := missing[i]
+		if err := os.Mkdir(path, 0o700); err != nil {
+			if os.IsExist(err) {
+				info, statErr := os.Stat(path)
+				if statErr != nil {
+					return statErr
+				}
+				if !info.IsDir() {
+					return fmt.Errorf("fsutil: %s is not a directory", path)
+				}
+				continue
+			}
+			return err
+		}
+		if err := os.Chmod(path, 0o700); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -39,7 +81,7 @@ func NewAtomicFile(dest string) (*AtomicFile, error) {
 		return nil, fmt.Errorf("fsutil: destination path is required")
 	}
 	dir := filepath.Dir(dest)
-	if err := MkdirPrivate(dir); err != nil {
+	if err := mkdirAllPrivate(dir, false); err != nil {
 		return nil, fmt.Errorf("fsutil: create directory: %w", err)
 	}
 	f, err := os.CreateTemp(dir, ".adioe-tmp-*")
@@ -135,7 +177,7 @@ func OpenPrivateAppend(path string) (*os.File, error) {
 	if path == "" {
 		return nil, fmt.Errorf("fsutil: path is required")
 	}
-	if err := MkdirPrivate(filepath.Dir(path)); err != nil {
+	if err := mkdirAllPrivate(filepath.Dir(path), false); err != nil {
 		return nil, fmt.Errorf("fsutil: create directory: %w", err)
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)

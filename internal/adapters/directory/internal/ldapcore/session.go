@@ -10,6 +10,8 @@ import (
 
 	mldap "github.com/TheManticoreProject/Manticore/network/ldap"
 	"github.com/TheManticoreProject/Manticore/windows/credentials"
+
+	adkerb "github.com/Ganron007/AD-IOE/internal/adapters/kerberos"
 )
 
 // ConnectOptions configures a live LDAP connection.
@@ -28,6 +30,33 @@ type ConnectOptions struct {
 	StartTLS           bool
 	InsecureSkipVerify bool
 	PageSize           uint32
+	// Kerberos credential material and cross-realm KDC map propagated to the
+	// caller-owned client handed to Manticore's SetKerberosClient hook.
+	KDC       string
+	Realm     string
+	CCache    string
+	Kirbi     string
+	Keytab    string
+	AESKey    string
+	RealmKDCs map[string]string
+}
+
+func kerberosOptions(opts ConnectOptions, host string) adkerb.ClientOptions {
+	realm := strings.ToUpper(strings.TrimSpace(opts.Realm))
+	if realm == "" {
+		realm = strings.ToUpper(strings.TrimSpace(opts.Domain))
+	}
+	kdc := strings.TrimSpace(opts.KDC)
+	if kdc == "" {
+		kdc = host
+	}
+	return adkerb.ClientOptions{
+		Username: opts.User, Realm: realm, KDC: kdc,
+		Password: opts.Password, NTHashHex: opts.Hashes, AESKeyHex: opts.AESKey,
+		KeytabPath: opts.Keytab, CCachePath: opts.CCache, KirbiPath: opts.Kirbi,
+		RealmKDCs:   opts.RealmKDCs,
+		KDCResolver: adkerb.PinnedKDCResolver(realm, kdc, opts.RealmKDCs),
+	}
 }
 
 type sessionConfigurer interface {
@@ -89,6 +118,15 @@ func Connect(opts ConnectOptions) (*mldap.Session, string, error) {
 		return nil, "", fmt.Errorf("directory: create LDAP session: %w", err)
 	}
 	configureSession(sess, opts, host, dialHost)
+	if opts.UseKerberos {
+		kc, kerr := adkerb.BuildClient(kerberosOptions(opts, host))
+		if kerr != nil {
+			return nil, "", fmt.Errorf("directory: kerberos client: %w", kerr)
+		}
+		if err := sess.SetKerberosClient(kc); err != nil {
+			return nil, "", fmt.Errorf("directory: configure kerberos client: %w", err)
+		}
+	}
 	ok, err := sess.Connect()
 	if err != nil {
 		return nil, "", fmt.Errorf("directory: LDAP connect/bind: %w", err)

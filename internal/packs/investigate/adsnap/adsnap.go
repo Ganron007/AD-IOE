@@ -143,20 +143,7 @@ func SaveSnapshot(w *corews.Workspace, snapID, kind, source string, entities []m
 		return nil, err
 	}
 	defer store.Close()
-	if err := store.InsertSnapshot(model.Snapshot{ID: snapID, Kind: kind, TakenAt: now, Meta: map[string]string{"source": source}}); err != nil {
-		return nil, err
-	}
-	for _, e := range entities {
-		if err := store.InsertEntity(e); err != nil {
-			return nil, err
-		}
-	}
-	for _, f := range findings {
-		if _, err := store.InsertFinding(f); err != nil {
-			return nil, err
-		}
-	}
-	return findings, nil
+	return findings, store.SaveSnapshot(model.Snapshot{ID: snapID, Kind: kind, TakenAt: now, Meta: map[string]string{"source": source}}, entities, findings)
 }
 
 // DiffResult is the entity-level difference between two snapshots.
@@ -197,18 +184,21 @@ func DiffEntities(a, b []model.Entity) DiffResult {
 	return res
 }
 
-func auditSnapshotResult(w *corews.Workspace, host string, args []string, result string) {
+func auditSnapshotResult(w *corews.Workspace, host string, args []string, result string) error {
 	if w == nil {
-		return
+		return nil
 	}
 	authRef := ""
 	if w.Authorization != nil {
 		authRef = w.Authorization.Reference
 	}
-	_, _ = w.AppendAudit(corews.AuditRecord{
+	if _, err := w.AppendAudit(corews.AuditRecord{
 		CapabilityID: "investigate.adsnap.snapshot", Mutation: string(model.MutationRead), Profile: w.Profile,
 		Targets: []string{host}, ArgsRedacted: cli.RedactArgs(args), AuthorizationRef: authRef, Result: result,
-	})
+	}); err != nil {
+		return fmt.Errorf("audit: %w", err)
+	}
+	return nil
 }
 
 func workspaceSummary(w *corews.Workspace) report.WorkspaceSummary {
@@ -327,12 +317,20 @@ func runSnapshot(args []string, stdout, stderr io.Writer) int {
 	if (!auth.LDAPS && !auth.StartTLS) || auth.Insecure {
 		dialHost = pinned.DialHost()
 	}
+	realmKDCs := make(map[string]string, len(auth.RealmKDCs))
+	for realm, kdc := range auth.RealmKDCs {
+		realmKDCs[realm] = kdc
+	}
 	client, err := directory.Connect(directory.ConnectOptions{
 		Host: host, DialHost: dialHost, Port: ldapPort, Domain: auth.Domain, User: auth.User, Password: auth.Password, Hashes: auth.Hashes,
 		UseLDAPS: auth.LDAPS, UseKerberos: auth.Kerberos, StartTLS: auth.StartTLS, InsecureSkipVerify: auth.Insecure,
+		KDC: auth.DC, Realm: strings.ToUpper(strings.TrimSpace(auth.Domain)),
+		CCache: auth.CCache, Kirbi: auth.Kirbi, Keytab: auth.Keytab, AESKey: auth.AESKey, RealmKDCs: realmKDCs,
 	})
 	if err != nil {
-		auditSnapshotResult(w, host, args, "error")
+		if aerr := auditSnapshotResult(w, host, args, "error"); aerr != nil {
+			fmt.Fprintf(stderr, "error: %v\n", aerr)
+		}
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return cli.ExitError
 	}
@@ -342,7 +340,9 @@ func runSnapshot(args []string, stdout, stderr io.Writer) int {
 		IncludeReplication: *includeReplication, ReadGMSA: *readGMSA,
 	})
 	if err != nil {
-		auditSnapshotResult(w, host, args, "error")
+		if aerr := auditSnapshotResult(w, host, args, "error"); aerr != nil {
+			fmt.Fprintf(stderr, "error: %v\n", aerr)
+		}
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return cli.ExitError
 	}
@@ -358,7 +358,9 @@ func runSnapshot(args []string, stdout, stderr io.Writer) int {
 		}
 		adcsEntities, err := client.ADCSInventory(opts)
 		if err != nil {
-			auditSnapshotResult(w, host, args, "error")
+			if aerr := auditSnapshotResult(w, host, args, "error"); aerr != nil {
+				fmt.Fprintf(stderr, "error: %v\n", aerr)
+			}
 			fmt.Fprintf(stderr, "error: %v\n", err)
 			return cli.ExitError
 		}
@@ -391,7 +393,9 @@ func runSnapshot(args []string, stdout, stderr io.Writer) int {
 	artifact, err := w.IngestFile(tmpPath, "ldap_snapshot", map[string]string{"host": host})
 	_ = os.Remove(tmpPath)
 	if err != nil {
-		auditSnapshotResult(w, host, args, "error")
+		if aerr := auditSnapshotResult(w, host, args, "error"); aerr != nil {
+			fmt.Fprintf(stderr, "error: %v\n", aerr)
+		}
 		fmt.Fprintf(stderr, "error: ingest snapshot: %v\n", err)
 		return cli.ExitError
 	}
@@ -417,7 +421,9 @@ func runSnapshot(args []string, stdout, stderr io.Writer) int {
 		entities[i].EvidenceRefs = []model.EvidenceRef{{ArtifactID: artifact.ArtifactID, Locator: locator}}
 	}
 	if _, err := SaveSnapshot(w, artifact.ArtifactID, "ldap_snapshot", host, entities, now); err != nil {
-		auditSnapshotResult(w, host, args, "error")
+		if aerr := auditSnapshotResult(w, host, args, "error"); aerr != nil {
+			fmt.Fprintf(stderr, "error: %v\n", aerr)
+		}
 		fmt.Fprintf(stderr, "error: save snapshot: %v\n", err)
 		return cli.ExitError
 	}

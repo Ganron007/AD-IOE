@@ -64,9 +64,8 @@ func AnalyzeFileWithLimits(path string, limits Limits) ([]Stream, []Event, error
 
 // Analyze extracts protocol events from reassembled streams and UDP datagrams
 // using default event limits.
-func Analyze(streams []Stream, datagrams []Datagram) []Event {
-	events, _ := AnalyzeWithLimits(streams, datagrams, DefaultLimits())
-	return events
+func Analyze(streams []Stream, datagrams []Datagram) ([]Event, error) {
+	return AnalyzeWithLimits(streams, datagrams, DefaultLimits())
 }
 
 // AnalyzeWithLimits extracts protocol events with an explicit event budget.
@@ -74,8 +73,8 @@ func AnalyzeWithLimits(streams []Stream, datagrams []Datagram, limits Limits) ([
 	limits = limits.normalized()
 	var out []Event
 	for _, s := range streams {
-		out = append(out, analyzeStreamPayload(s, s.ClientToServer, s.Client, s.Server)...)
-		out = append(out, analyzeStreamPayload(s, s.ServerToClient, s.Server, s.Client)...)
+		out = append(out, analyzeStreamPayload(s, s.ClientToServer, s.ClientToServerSegments, s.Client, s.Server)...)
+		out = append(out, analyzeStreamPayload(s, s.ServerToClient, s.ServerToClientSegments, s.Server, s.Client)...)
 		if len(out) > limits.MaxEvents {
 			return nil, &LimitError{Resource: "events", Limit: int64(limits.MaxEvents)}
 		}
@@ -111,33 +110,32 @@ func annotateDCEInterfaces(events []Event) {
 	}
 }
 
-func analyzeStreamPayload(s Stream, payload []byte, src, dst Endpoint) []Event {
+func analyzeStreamPayload(s Stream, payload []byte, segments []StreamSegment, src, dst Endpoint) []Event {
 	if len(payload) == 0 {
 		return nil
 	}
 	var out []Event
-	stamp := s.FirstSeen
-	add := func(protocol, typ, summary string, data map[string]any) {
-		out = append(out, Event{Timestamp: stamp, Protocol: protocol, Type: typ, Source: src.String(), Dest: dst.String(), StreamKey: s.Key, Summary: summary, Data: data})
+	add := func(offset int, protocol, typ, summary string, data map[string]any) {
+		out = append(out, Event{Timestamp: s.timestampAt(segments, offset), Protocol: protocol, Type: typ, Source: src.String(), Dest: dst.String(), StreamKey: s.Key, Summary: summary, Data: data})
 	}
 	for off := 0; off+4 <= len(payload); off++ {
 		if payload[off] == 0xfe && string(payload[off:off+4]) == "\xfeSMB" {
 			if event, ok := parseSMB2(payload[off:]); ok {
-				add("smb2", event.typ, event.summary, event.data)
+				add(off, "smb2", event.typ, event.summary, event.data)
 				off += 63
 				continue
 			}
 		}
 		if payload[off] == 0xff && string(payload[off:off+4]) == "\xffSMB" {
 			if len(payload)-off >= 32 {
-				add("smb", "command", fmt.Sprintf("SMB1 command 0x%02x", payload[off+4]), map[string]any{"command": payload[off+4], "status": binary.LittleEndian.Uint32(payload[off+5 : off+9])})
+				add(off, "smb", "command", fmt.Sprintf("SMB1 command 0x%02x", payload[off+4]), map[string]any{"command": payload[off+4], "status": binary.LittleEndian.Uint32(payload[off+5 : off+9])})
 				off += 31
 				continue
 			}
 		}
 		if payload[off] == 5 && off+16 <= len(payload) {
 			if event, ok := parseDCE(payload[off:]); ok {
-				add("dcerpc", event.typ, event.summary, event.data)
+				add(off, "dcerpc", event.typ, event.summary, event.data)
 				off += 15
 				continue
 			}
@@ -149,7 +147,7 @@ func analyzeStreamPayload(s Stream, payload []byte, src, dst Endpoint) []Event {
 				msgType := binary.LittleEndian.Uint32(payload[off+8 : off+12])
 				typ := map[uint32]string{1: "negotiate", 2: "challenge", 3: "authenticate"}[msgType]
 				if typ != "" {
-					add("ntlm", typ, "NTLM "+typ, map[string]any{"message_type": msgType})
+					add(off, "ntlm", typ, "NTLM "+typ, map[string]any{"message_type": msgType})
 					off += 11
 					continue
 				}
@@ -161,7 +159,7 @@ func analyzeStreamPayload(s Stream, payload []byte, src, dst Endpoint) []Event {
 			switch payload[off] {
 			case 0x6a, 0x6b, 0x6c, 0x6d, 0x6e, 0x74, 0x75, 0x7e:
 				if event, consumed, ok := parseKerberos(payload[off:]); ok {
-					add("kerberos", event.typ, event.summary, event.data)
+					add(off, "kerberos", event.typ, event.summary, event.data)
 					if consumed <= 0 {
 						consumed = 1
 					}
@@ -219,7 +217,7 @@ func parseSMB2(data []byte) (parsedEvent, bool) {
 	command := binary.LittleEndian.Uint16(data[12:14])
 	status := binary.LittleEndian.Uint32(data[8:12])
 	names := map[uint16]string{
-		0: " negotiate", 1: "session_setup", 2: "logoff", 3: "tree_connect", 4: "tree_disconnect",
+		0: "negotiate", 1: "session_setup", 2: "logoff", 3: "tree_connect", 4: "tree_disconnect",
 		5: "create", 6: "close", 7: "flush", 8: "read", 9: "write", 10: "lock", 11: "ioctl",
 		12: "cancel", 13: "echo", 14: "query_directory", 15: "change_notify", 16: "query_info", 17: "set_info",
 	}

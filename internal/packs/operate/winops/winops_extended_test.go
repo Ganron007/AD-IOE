@@ -107,3 +107,26 @@ func TestEncodeRegistryValue(t *testing.T) {
 		t.Fatal("expected error for unknown registry type")
 	}
 }
+
+func TestAdminRPCRequiresConfirmAndValidOpnum(t *testing.T) {
+	ws := extendedEngagementWS(t)
+	base := []string{"admin", "rpc", "--interface", "winreg", "--opnum", "0", "--stub", "00", "-w", ws.Path(), "--authorized", "--dry-run", "--target", "10.0.0.5"}
+	if code, _, _ := run(t, base...); code != cli.ExitPolicyDenied {
+		t.Fatalf("admin rpc without confirm exit=%d want 3", code)
+	}
+	confirmed := append([]string(nil), base...)
+	confirmed = append(confirmed[:2], append([]string{"--confirm"}, confirmed[2:]...)...)
+	if code, _, errOut := run(t, confirmed...); code != cli.ExitOK {
+		t.Fatalf("admin rpc confirmed dry-run exit=%d err=%q", code, errOut)
+	}
+	overflow := append([]string(nil), confirmed...)
+	for i, arg := range overflow {
+		if arg == "--opnum" {
+			overflow[i+1] = "65536"
+			break
+		}
+	}
+	if code, _, _ := run(t, overflow...); code != cli.ExitUsage {
+		t.Fatalf("admin rpc oversized opnum exit=%d want 2", code)
+	}
+}

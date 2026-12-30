@@ -86,7 +86,10 @@ func runKeyCredList(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stdout, "no KeyCredentialLink entries found")
 		}
 	}
-	appendOfflineAudit(*wsDir, "investigate.adforensics.keycred.list", path, fmt.Sprintf("%d KeyCredentialLink entries", len(credentials)))
+	if err := appendOfflineAudit(*wsDir, "investigate.adforensics.keycred.list", path, fmt.Sprintf("%d KeyCredentialLink entries", len(credentials))); err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return cli.ExitError
+	}
 	return cli.ExitOK
 }
 
@@ -152,7 +155,9 @@ func runDPAPIDecrypt(args []string, stdout, stderr io.Writer) int {
 		}
 		master, err = offline.DecryptDomainMasterKey(masterRaw, keyPEM)
 		if err != nil {
-			appendOfflineAudit(*wsDir, "investigate.adforensics.dpapi.decrypt", fs.Arg(0), "error")
+			if aerr := appendOfflineAudit(*wsDir, "investigate.adforensics.dpapi.decrypt", fs.Arg(0), "error"); aerr != nil {
+				fmt.Fprintf(stderr, "error: %v\n", aerr)
+			}
 			fmt.Fprintf(stderr, "error: %v\n", err)
 			return cli.ExitError
 		}
@@ -171,13 +176,17 @@ func runDPAPIDecrypt(args []string, stdout, stderr io.Writer) int {
 		master, err = offline.DecryptMasterKeyWithHash(masterRaw, hashBytes, *sid)
 	}
 	if err != nil {
-		appendOfflineAudit(*wsDir, "investigate.adforensics.dpapi.decrypt", fs.Arg(0), "error")
+		if aerr := appendOfflineAudit(*wsDir, "investigate.adforensics.dpapi.decrypt", fs.Arg(0), "error"); aerr != nil {
+			fmt.Fprintf(stderr, "error: %v\n", aerr)
+		}
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return cli.ExitError
 	}
 	plain, err := offline.DecryptDPAPIBlob(blobRaw, master, entropy)
 	if err != nil {
-		appendOfflineAudit(*wsDir, "investigate.adforensics.dpapi.decrypt", fs.Arg(0), "error")
+		if aerr := appendOfflineAudit(*wsDir, "investigate.adforensics.dpapi.decrypt", fs.Arg(0), "error"); aerr != nil {
+			fmt.Fprintf(stderr, "error: %v\n", aerr)
+		}
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return cli.ExitError
 	}
@@ -192,7 +201,10 @@ func runDPAPIDecrypt(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stdout)
 		}
 	}
-	appendOfflineAudit(*wsDir, "investigate.adforensics.dpapi.decrypt", fs.Arg(0), fmt.Sprintf("decrypted %d bytes", len(plain)))
+	if err := appendOfflineAudit(*wsDir, "investigate.adforensics.dpapi.decrypt", fs.Arg(0), fmt.Sprintf("decrypted %d bytes", len(plain))); err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return cli.ExitError
+	}
 	return cli.ExitOK
 }
 
@@ -311,15 +323,18 @@ func renderOfflineReport(stdout, stderr io.Writer, format, output string, data r
 	return cli.ExitOK
 }
 
-func appendOfflineAudit(wsDir, capability, target, result string) {
+func appendOfflineAudit(wsDir, capability, target, result string) error {
 	if strings.TrimSpace(wsDir) == "" {
-		return
+		return nil
 	}
 	w, err := corews.Open(wsDir)
 	if err != nil {
-		return
+		return fmt.Errorf("audit: open workspace: %w", err)
 	}
-	_, _ = w.AppendAudit(corews.AuditRecord{CapabilityID: capability, Mutation: string(model.MutationRead), Profile: w.Profile, Targets: []string{target}, Result: result})
+	if _, err := w.AppendAudit(corews.AuditRecord{CapabilityID: capability, Mutation: string(model.MutationRead), Profile: w.Profile, Targets: []string{target}, Result: result}); err != nil {
+		return fmt.Errorf("audit: %w", err)
+	}
+	return nil
 }
 
 func stringField(data map[string]any, key string) string {

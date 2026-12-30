@@ -129,6 +129,9 @@ func ExecutePinned(spec Spec, stdout, stderr io.Writer, fn func(w *corews.Worksp
 			return cli.ExitError
 		}
 		fmt.Fprintf(stderr, "error: %v\n", runErr)
+		if policy.IsDenial(runErr) {
+			return cli.ExitPolicyDenied
+		}
 		return cli.ExitError
 	}
 	record.Result = result

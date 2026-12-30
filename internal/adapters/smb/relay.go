@@ -20,6 +20,8 @@ import (
 	smb2client "github.com/TheManticoreProject/Manticore/network/smb/smb_v20/client"
 	smb2server "github.com/TheManticoreProject/Manticore/network/smb/smb_v20/server"
 	"github.com/TheManticoreProject/Manticore/windows/guid"
+
+	"github.com/Ganron007/AD-IOE/internal/adapters/rpc/epm"
 )
 
 // RelayEvent is one relay attempt recorded by the sensor.
@@ -48,7 +50,15 @@ type RelayOptions struct {
 	InterfaceMinor uint16
 	Opnum          uint16
 	Stub           []byte
+	// DialTimeout bounds the outbound SMB2 transport connect/negotiate. Zero
+	// applies a 10 second default; negative disables the bound.
+	DialTimeout time.Duration
+	// AuthorizePort, when set, revalidates the selected RPC target port before
+	// the outbound DCE/RPC connection is opened.
+	AuthorizePort func(host string, port int) error
 }
+
+var resolveEPM = epm.ResolveTCP
 
 // Relay is a running SMB2 relay listener.
 type Relay struct {
@@ -219,7 +229,12 @@ func StartRelay(opts RelayOptions) (*Relay, error) {
 				if opts.Transport == "rpc" {
 					g, _ := guid.FromFormatD(opts.InterfaceUUID)
 					sid := syntax.SyntaxID{UUID: *g, MajorVersion: opts.InterfaceMajor, MinorVersion: opts.InterfaceMinor}
-					tr := tcp.New(opts.TargetHost, opts.RPCPort)
+					port, err := resolveRelayRPCPort(opts)
+					if err != nil {
+						relay.dropState(accept, state)
+						return nil, err
+					}
+					tr := tcp.New(opts.TargetHost, port)
 					tr.SetTimeout(10 * time.Second)
 					target := dcerpcclient.NewClient(tr)
 					challenge, err := target.BindRelayNegotiate(sid, framed)
@@ -236,7 +251,7 @@ func StartRelay(opts RelayOptions) (*Relay, error) {
 					}
 					return spnego.ExtractNTLMToken(challenge)
 				}
-				target := smb2client.NewClientUsingTCPTransport(targetIP, opts.TargetPort)
+				target := newRelaySMB2Target(targetIP, opts.TargetPort, opts.DialTimeout)
 				if err := target.Connect(targetIP, opts.TargetPort); err != nil {
 					relay.dropState(accept, state)
 					return nil, err
@@ -312,6 +327,19 @@ func StartRelay(opts RelayOptions) (*Relay, error) {
 	return relay, nil
 }
 
+// newRelaySMB2Target builds an SMB2 client over a transport whose connect and
+// negotiate are bounded by timeout (10 seconds when zero).
+func newRelaySMB2Target(host net.IP, port int, timeout time.Duration) *smb2client.Client {
+	if timeout == 0 {
+		timeout = 10 * time.Second
+	}
+	tr := smbtransport.NewTransport("tcp")
+	if timeout > 0 {
+		tr.SetTimeout(timeout)
+	}
+	return smb2client.NewFromTransport(tr, host, port)
+}
+
 type relayPipeDialer struct {
 	target *smb2client.Client
 }
@@ -360,4 +388,24 @@ func performRelayAction(target *smb2client.Client, action, command string) (stri
 		return "relayed service execution completed", nil
 	}
 	return "", fmt.Errorf("unsupported relay action")
+}
+
+func resolveRelayRPCPort(opts RelayOptions) (int, error) {
+	port := opts.RPCPort
+	if port == 0 {
+		port = epm.EndpointMapperPort
+	}
+	if port == epm.EndpointMapperPort {
+		resolved, err := resolveEPM(opts.TargetHost, port, opts.InterfaceUUID, opts.InterfaceMajor, opts.InterfaceMinor, 10*time.Second)
+		if err != nil {
+			return 0, fmt.Errorf("smb: resolve RPC relay endpoint: %w", err)
+		}
+		port = resolved
+	}
+	if opts.AuthorizePort != nil {
+		if err := opts.AuthorizePort(opts.TargetHost, port); err != nil {
+			return 0, err
+		}
+	}
+	return port, nil
 }

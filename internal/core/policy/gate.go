@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/netip"
 	"strings"
 	"time"
 
@@ -162,9 +161,21 @@ func (g *Gate) authorize(req Request, resolve bool) (Decision, error) {
 			if err := checkPort(req.Workspace.Scope, host, ep.Port); err != nil {
 				return Decision{}, err
 			}
+			// D-027: literal loopback and localhost are permitted lab fixtures
+			// without an engagement. Every other mutating target must prove
+			// authorization before any DNS resolution can occur.
+			loopbackTarget := IsLoopbackTarget(host)
+			if mutating && !loopbackTarget {
+				if err := g.requireEngagementAuthorization(req); err != nil {
+					return Decision{}, err
+				}
+			}
 			addrs, allLoopback, err := g.endpointAddresses(host, resolve)
 			if err != nil {
 				return Decision{}, err
+			}
+			if loopbackTarget && resolve && !allLoopback {
+				return Decision{}, deny("loopback target %q resolved to a non-loopback address", host)
 			}
 			// If a scope is present, its exclusions still apply to loopback or
 			// resolved addresses. An empty scope is allowed only for loopback.
@@ -193,11 +204,6 @@ func (g *Gate) authorize(req Request, resolve bool) (Decision, error) {
 				return Decision{}, serr
 			}
 			decision.Endpoints = append(decision.Endpoints, pinned...)
-			if mutating {
-				if err := g.requireEngagementAuthorization(req); err != nil {
-					return Decision{}, err
-				}
-			}
 		}
 		return decision, nil
 
@@ -220,8 +226,8 @@ func IsLoopbackTarget(target string) bool {
 	if t == "localhost" || strings.HasSuffix(t, ".localhost") {
 		return true
 	}
-	addr, err := netip.ParseAddr(t)
-	return err == nil && addr.IsLoopback()
+	addr, ok := parseScopedAddr(t)
+	return ok && addr.IsLoopback()
 }
 
 func (g *Gate) requireEngagementAuthorization(req Request) error {

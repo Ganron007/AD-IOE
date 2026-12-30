@@ -31,9 +31,7 @@ func runU2U(args []string, stdout, stderr io.Writer) int {
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun,
 		Targets: []string{strings.TrimSpace(c.auth.DC)}, Endpoints: []policy.Endpoint{kdcEndpoint(&c)}, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		if host := approvedHost(approved); host != "" {
-			opts.KDC = host
-		}
+		pinKDC(&opts, approved)
 		msg, err := kerberos.U2UTicket(opts, *targetUser, c.realmValue(), *targetTGT, c.out)
 		if err != nil {
 			return "", nil, err
@@ -61,9 +59,7 @@ func runForward(args []string, stdout, stderr io.Writer) int {
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun,
 		Targets: []string{strings.TrimSpace(c.auth.DC)}, Endpoints: []policy.Endpoint{kdcEndpoint(&c)}, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		if host := approvedHost(approved); host != "" {
-			opts.KDC = host
-		}
+		pinKDC(&opts, approved)
 		msg, err := kerberos.ForwardedTGT(opts, []string(addresses), c.out)
 		if err != nil {
 			return "", nil, err
@@ -91,9 +87,7 @@ func runProxy(args []string, stdout, stderr io.Writer) int {
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun,
 		Targets: []string{strings.TrimSpace(c.auth.DC)}, Endpoints: []policy.Endpoint{kdcEndpoint(&c)}, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		if host := approvedHost(approved); host != "" {
-			opts.KDC = host
-		}
+		pinKDC(&opts, approved)
 		msg, err := kerberos.ProxyTicket(opts, c.auth.SPN, []string(addresses), c.out)
 		if err != nil {
 			return "", nil, err
@@ -119,9 +113,7 @@ func runUnPAC(args []string, stdout, stderr io.Writer) int {
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun,
 		Targets: []string{strings.TrimSpace(c.auth.DC)}, Endpoints: []policy.Endpoint{kdcEndpoint(&c)}, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		if host := approvedHost(approved); host != "" {
-			opts.KDC = host
-		}
+		pinKDC(&opts, approved)
 		hashes, err := kerberos.UnPAC(opts)
 		if err != nil {
 			return "", nil, err

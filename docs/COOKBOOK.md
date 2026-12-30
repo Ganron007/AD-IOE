@@ -29,8 +29,8 @@ adioe-reghive from-reg .\export.reg
 
 # Ticket and credential utilities
 adioe-ticketkit inspect ticket.ccache
-adioe-ticketkit hash --type nt "$env:LAB_PASSWORD"   # avoids literal password in history; prefer lab-only test values
-adioe-ticketkit gpp decrypt "bdajdgpjZqolVYI3h2O2mp+JpxDuZd0xoi2M86z7JuI="
+$env:LAB_PASSWORD | adioe-ticketkit hash --type nt --stdin
+"bdajdgpjZqolVYI3h2O2mp+JpxDuZd0xoi2M86z7JuI=" | adioe-ticketkit gpp decrypt --stdin
 adioe-ticketkit decode --table ntstatus 0xC0000022
 ```
 

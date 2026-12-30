@@ -175,12 +175,28 @@ func ntHashOnly(hashes string) string {
 }
 
 func (c *commonFlags) clientOptions() kerberos.ClientOptions {
+	realmKDCs := make(map[string]string, len(c.auth.RealmKDCs))
+	for realm, kdc := range c.auth.RealmKDCs {
+		realmKDCs[realm] = kdc
+	}
 	return kerberos.ClientOptions{
 		Username: c.auth.User, Realm: c.realmValue(), KDC: strings.TrimSpace(c.auth.DC),
 		Password: c.auth.Password, NTHashHex: ntHashOnly(c.auth.Hashes), AESKeyHex: c.auth.AESKey,
-		KeytabPath: c.auth.Keytab, CCachePath: c.auth.CCache, PreferRC4: c.preferRC4,
+		KeytabPath: c.auth.Keytab, CCachePath: c.auth.CCache, KirbiPath: c.auth.Kirbi, PreferRC4: c.preferRC4,
+		PKINITCertPath: c.auth.PKINITCert, PKINITKeyPath: c.auth.PKINITKey,
+		PKINITKDCCertPath: c.auth.PKINITKDCCert, PKINITAnchorPaths: []string(c.auth.PKINITCAs),
+		PKINITInsecure: c.auth.PKINITInsecure, RealmKDCs: realmKDCs,
 		FAST: c.fast, FASTArmorCCache: c.fastArmor, Postdate: c.postdate, NoPAC: c.noPAC,
 	}
+}
+
+// pinKDC applies the policy-pinned KDC endpoint and a resolver limited to
+// pinned home/cross-realm mappings (no unpinned DNS SRV lookups).
+func pinKDC(opts *kerberos.ClientOptions, approved []policy.Endpoint) {
+	if host := approvedHost(approved); host != "" {
+		opts.KDC = host
+	}
+	opts.KDCResolver = kerberos.PinnedKDCResolver(opts.Realm, opts.KDC, opts.RealmKDCs)
 }
 
 func kdcEndpoint(c *commonFlags) policy.Endpoint {
@@ -239,9 +255,7 @@ func runGetTGT(args []string, stdout, stderr io.Writer) int {
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun,
 		Targets: []string{strings.TrimSpace(c.auth.DC)}, Endpoints: []policy.Endpoint{kdcEndpoint(&c)}, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		if host := approvedHost(approved); host != "" {
-			opts.KDC = host
-		}
+		pinKDC(&opts, approved)
 		msg, err := kerberos.GetTGT(opts, out)
 		if err != nil {
 			return "", nil, err
@@ -278,9 +292,7 @@ func runGetST(args []string, stdout, stderr io.Writer) int {
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun,
 		Targets: []string{strings.TrimSpace(c.auth.DC)}, Endpoints: []policy.Endpoint{kdcEndpoint(&c)}, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		if host := approvedHost(approved); host != "" {
-			opts.KDC = host
-		}
+		pinKDC(&opts, approved)
 		msg, err := kerberos.GetST(opts, spn, out)
 		if err != nil {
 			return "", nil, err
@@ -308,9 +320,7 @@ func runRenew(args []string, stdout, stderr io.Writer) int {
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun,
 		Targets: []string{strings.TrimSpace(c.auth.DC)}, Endpoints: []policy.Endpoint{kdcEndpoint(&c)}, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		if host := approvedHost(approved); host != "" {
-			opts.KDC = host
-		}
+		pinKDC(&opts, approved)
 		msg, err := kerberos.RenewTGT(opts)
 		if err != nil {
 			return "", nil, err
@@ -335,9 +345,7 @@ func runValidate(args []string, stdout, stderr io.Writer) int {
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun,
 		Targets: []string{strings.TrimSpace(c.auth.DC)}, Endpoints: []policy.Endpoint{kdcEndpoint(&c)}, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		if host := approvedHost(approved); host != "" {
-			opts.KDC = host
-		}
+		pinKDC(&opts, approved)
 		msg, err := kerberos.ValidateTGT(opts)
 		if err != nil {
 			return "", nil, err
@@ -366,9 +374,7 @@ func runS4U2Self(args []string, stdout, stderr io.Writer) int {
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun,
 		Targets: []string{strings.TrimSpace(c.auth.DC)}, Endpoints: []policy.Endpoint{kdcEndpoint(&c)}, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		if host := approvedHost(approved); host != "" {
-			opts.KDC = host
-		}
+		pinKDC(&opts, approved)
 		msg, raw, err := kerberos.S4U2SelfTicket(opts, user, realm)
 		if err != nil {
 			return "", nil, err
@@ -401,9 +407,7 @@ func runS4U2Proxy(args []string, stdout, stderr io.Writer) int {
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun,
 		Targets: []string{strings.TrimSpace(c.auth.DC)}, Endpoints: []policy.Endpoint{kdcEndpoint(&c)}, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		if host := approvedHost(approved); host != "" {
-			opts.KDC = host
-		}
+		pinKDC(&opts, approved)
 		msg, raw, err := kerberos.S4U2ProxyTicket(opts, user, realm, spn)
 		if err != nil {
 			return "", nil, err
@@ -508,9 +512,7 @@ func runForge(args []string, stdout, stderr io.Writer) int {
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun,
 		Targets: []string{target}, Endpoints: []policy.Endpoint{kdcEndpoint(&c)}, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		if host := approvedHost(approved); host != "" {
-			opts.KDC = host
-		}
+		pinKDC(&opts, approved)
 		var (
 			msg string
 			err error
@@ -619,9 +621,7 @@ func runKerberoast(args []string, stdout, stderr io.Writer) int {
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun,
 		Targets: []string{strings.TrimSpace(c.auth.DC)}, Endpoints: []policy.Endpoint{kdcEndpoint(&c)}, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		if host := approvedHost(approved); host != "" {
-			opts.KDC = host
-		}
+		pinKDC(&opts, approved)
 		hash, err := kerberos.Kerberoast(opts, spn, format)
 		if err != nil {
 			return "", nil, err

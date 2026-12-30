@@ -10,8 +10,6 @@ import (
 	"strings"
 
 	ms_icpr "github.com/TheManticoreProject/Manticore/network/dcerpc/ms-protocols/ms-icpr"
-	smbclient "github.com/TheManticoreProject/Manticore/network/smb/client"
-	"github.com/TheManticoreProject/Manticore/windows/credentials"
 
 	"github.com/Ganron007/AD-IOE/internal/core/fsutil"
 )
@@ -24,6 +22,16 @@ type CertRequestOptions struct {
 	User        string
 	Password    string
 	Hashes      string
+	Kerberos    bool
+	KDC         string
+	Realm       string
+	CCache      string
+	Kirbi       string
+	Keytab      string
+	AESKey      string
+	SPN         string
+	ServerName  string
+	RealmKDCs   map[string]string
 	CAName      string
 	Template    string
 	CommonName  string
@@ -48,21 +56,16 @@ func RequestCertificate(opts CertRequestOptions) (string, error) {
 	if port == 0 {
 		port = 445
 	}
-	creds, err := credentials.NewCredentials(opts.Domain, opts.User, opts.Password, opts.Hashes)
+	c, err := smbIPCDial(HostOpsOptions{
+		Host: opts.Host, Port: port, Domain: opts.Domain, User: opts.User,
+		Password: opts.Password, Hashes: opts.Hashes, Kerberos: opts.Kerberos,
+		KDC: opts.KDC, Realm: opts.Realm, CCache: opts.CCache, Kirbi: opts.Kirbi,
+		Keytab: opts.Keytab, AESKey: opts.AESKey, SPN: opts.SPN, ServerName: opts.ServerName, RealmKDCs: opts.RealmKDCs,
+	})
 	if err != nil {
-		return "", fmt.Errorf("rpc: credentials: %w", err)
-	}
-	c, err := smbclient.Dial(opts.Host, port, smbclient.Options{})
-	if err != nil {
-		return "", fmt.Errorf("rpc: smb dial: %w", err)
+		return "", err
 	}
 	defer c.Disconnect()
-	if err := c.Login(creds); err != nil {
-		return "", fmt.Errorf("rpc: smb login: %w", err)
-	}
-	if err := c.TreeConnect("IPC$"); err != nil {
-		return "", fmt.Errorf("rpc: smb IPC$: %w", err)
-	}
 	defer c.TreeDisconnect()
 
 	key, err := rsa.GenerateKey(rand.Reader, 2048)

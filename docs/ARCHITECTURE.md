@@ -208,8 +208,8 @@ All commands are read-only on the target. Collection writes findings/entities in
 |---|---|
 | `inspect <file>` | Decode ccache / kirbi / keytab: principals, tickets, SPNs, enctypes, flags, timestamps |
 | `convert ccache/kirbi/keytab` | ccache ↔ kirbi conversion; keytab extraction |
-| `hash nt/lm/dcc/dcc2` | Compute/format NTLM/LM hashes and MSCache v1/v2 values |
-| `gpp decrypt <cpassword>` | Group Policy Preferences cpassword decryption (`crypto/gppp`) |
+| `hash nt/lm/dcc/dcc2` | Compute/format NTLM/LM hashes and MSCache v1/v2 values; secret input uses stdin or a hidden terminal prompt |
+| `gpp decrypt [--stdin]` | Group Policy Preferences cpassword decryption (`crypto/gppp`); secret input uses stdin or a hidden terminal prompt |
 | `decode error <code>` | NTSTATUS / HRESULT / Win32 lookup (`windows/errors`) |
 | `decode spn/guid` | SPN / GUID parsing utilities |
 
@@ -833,7 +833,7 @@ These are the capabilities Manticore does not provide; they are implemented in `
 | D-012 | Architecture layers: `internal/core` (no Manticore/adapters/packs imports) ← `internal/adapters` (only Manticore/winacl importer) ← `internal/packs` ← `cmd`. |
 | D-013 | Entity/finding/evidence schemas and provenance rules as specified in §7; every finding requires evidence refs. |
 | D-014 | SQLite driver pinned to `modernc.org/sqlite v1.55.0` (the newest release whose Go directive is Go 1.25.0) so the module keeps `go 1.25.0`; later versions require Go 1.26. Toolchain installed locally is Go 1.27.5; builds use `CGO_ENABLED=0`. |
-| D-015 | Offline NTDS extended attributes are resolved by well-known AD attribute IDs mapped to the existence of an `ATT<x><id>` ESE column: pwdLastSet 589920, lastLogon 589876, lastLogonTimestamp 591520, sIDHistory 590433, servicePrincipalName 590595, userPrincipalName 590480. Schema-row dynamic discovery was intentionally avoided (schema columns use IDs above the 16-bit tagged range supported by Manticore's ESE reader). AdminCount is not projected in Phase 1; stale-privileged detection uses RID 500 or an explicit `admin_count` field. |
+| D-015 | Offline NTDS extended attributes are resolved by well-known AD attribute IDs mapped to the existence of an `ATT<x><id>` ESE column: pwdLastSet 589920, lastLogon 589876, lastLogonTimestamp 591520, sIDHistory 590433, servicePrincipalName 590595, userPrincipalName 590480, adminCount 589974. Schema-row dynamic discovery was intentionally avoided (schema columns use IDs above the 16-bit tagged range supported by Manticore's ESE reader). Entity keys use the full standard SID parsed from the raw `objectSid` (NTDS trailing RID is big-endian) with `rid` retained in data; parser panics are converted into structured errors. |
 | D-016 | Every operate capability must execute through the shared `oprun` envelope: engagement workspace required, policy gate fail-closed (exit 3 on denial), `--dry-run` performs policy check + audit only with no network I/O, and every execution appends a hash-chained audit record whose result/artifacts never contain secret material (secrets are printed to stdout by the command). |
 | D-017 | Live AD snapshots are normalized into the same model entities the offline rules already consume (`account`, `group`, `domain`, `trust`, plus `certificate_template`), so the rule engine and report pipeline are reused unchanged between offline and live sources. |
 | D-018 | Capture ingestion uses an ADIOE-owned stdlib PCAP/PCAPNG reader and TCP reassembler rather than adding gopacket/pcapgo; Manticore protocol decoders are still used for event extraction. PCAPNG timestamp-resolution options are a documented limitation. |

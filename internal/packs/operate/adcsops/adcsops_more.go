@@ -43,6 +43,8 @@ func runADCSInventory(args []string, posture bool, stdout, stderr io.Writer) int
 		client, err := directory.Connect(directory.ConnectOptions{
 			Host: host, DialHost: ldapDialHost(approved, host, c.auth), Port: c.port, Domain: c.auth.Domain, User: c.auth.User, Password: c.auth.Password, Hashes: c.auth.Hashes,
 			UseLDAPS: c.auth.LDAPS, UseKerberos: c.auth.Kerberos, StartTLS: c.auth.StartTLS, InsecureSkipVerify: c.auth.Insecure,
+			KDC: c.auth.DC, Realm: c.realmValue(), CCache: c.auth.CCache, Kirbi: c.auth.Kirbi,
+			Keytab: c.auth.Keytab, AESKey: c.auth.AESKey, RealmKDCs: authRealmKDCs(c.auth),
 		})
 		if err != nil {
 			return "", nil, err

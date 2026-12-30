@@ -147,6 +147,17 @@ func (c *common) realmValue() string {
 	return strings.ToUpper(strings.TrimSpace(c.auth.Domain))
 }
 
+func authRealmKDCs(a cli.AuthFlags) map[string]string {
+	if len(a.RealmKDCs) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(a.RealmKDCs))
+	for realm, kdc := range a.RealmKDCs {
+		out[realm] = kdc
+	}
+	return out
+}
+
 func capFor(id, summary, risk string, mutation model.Mutation) policy.Capability {
 	return policy.Capability{ID: id, Tool: "adioe-adcsops", Pillar: policy.PillarOperate, Summary: summary, Mutation: mutation, TargetKinds: []string{"ldap", "smb", "kdc"}, RequiresEngagement: true, RequiresScope: true, Risk: risk}
 }
@@ -168,7 +179,7 @@ func runRequest(args []string, stdout, stderr io.Writer) int {
 	if reqPort == 0 {
 		reqPort = 445
 	}
-	opts := rpc.CertRequestOptions{Host: host, Port: reqPort, Domain: c.auth.Domain, User: c.auth.User, Password: c.auth.Password, Hashes: c.auth.Hashes, CAName: c.ca, Template: c.template, CommonName: *cn, OutCertPath: c.certOut, OutKeyPath: c.keyOut}
+	opts := rpc.CertRequestOptions{Host: host, Port: reqPort, Domain: c.auth.Domain, User: c.auth.User, Password: c.auth.Password, Hashes: c.auth.Hashes, Kerberos: c.auth.Kerberos, KDC: c.auth.DC, Realm: c.realmValue(), CCache: c.auth.CCache, Kirbi: c.auth.Kirbi, Keytab: c.auth.Keytab, AESKey: c.auth.AESKey, SPN: c.auth.SPN, ServerName: host, RealmKDCs: authRealmKDCs(c.auth), CAName: c.ca, Template: c.template, CommonName: *cn, OutCertPath: c.certOut, OutKeyPath: c.keyOut}
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   capFor("operate.adcsops.request", "Request a certificate via ICertPassage", "high", model.MutationWrite),
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun, Targets: []string{host},
@@ -206,7 +217,11 @@ func runPKINIT(args []string, stdout, stderr io.Writer) int {
 		return cli.ExitUsage
 	}
 	host := strings.TrimSpace(c.auth.DC)
-	opts := kerberos.PKINITOptions{Username: c.auth.User, Realm: c.realmValue(), KDC: host, CertPath: c.certIn, KeyPath: c.keyIn, PFXPath: *pfx, PFXPassword: *pfxPassword, OutCCache: *out}
+	opts := kerberos.PKINITOptions{
+		Username: c.auth.User, Realm: c.realmValue(), KDC: host,
+		CertPath: c.certIn, KeyPath: c.keyIn, PFXPath: *pfx, PFXPassword: *pfxPassword, OutCCache: *out,
+		KDCCertPath: c.auth.PKINITKDCCert, KDCAnchorPaths: []string(c.auth.PKINITCAs), InsecureSkipKDCVerification: c.auth.PKINITInsecure,
+	}
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   capFor("operate.adcsops.pkinit", "Obtain a TGT via PKINIT and unhide the NT hash", "high", model.MutationWrite),
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun, Targets: []string{host},
@@ -245,8 +260,12 @@ func runChain(args []string, stdout, stderr io.Writer) int {
 	if reqPort == 0 {
 		reqPort = 445
 	}
-	reqOpts := rpc.CertRequestOptions{Host: host, Port: reqPort, Domain: c.auth.Domain, User: c.auth.User, Password: c.auth.Password, Hashes: c.auth.Hashes, CAName: c.ca, Template: c.template, CommonName: *cn, OutCertPath: c.certOut, OutKeyPath: c.keyOut}
-	pkOpts := kerberos.PKINITOptions{Username: c.auth.User, Realm: c.realmValue(), KDC: host, CertPath: c.certOut, KeyPath: c.keyOut, OutCCache: *out}
+	reqOpts := rpc.CertRequestOptions{Host: host, Port: reqPort, Domain: c.auth.Domain, User: c.auth.User, Password: c.auth.Password, Hashes: c.auth.Hashes, Kerberos: c.auth.Kerberos, KDC: c.auth.DC, Realm: c.realmValue(), CCache: c.auth.CCache, Kirbi: c.auth.Kirbi, Keytab: c.auth.Keytab, AESKey: c.auth.AESKey, SPN: c.auth.SPN, ServerName: host, RealmKDCs: authRealmKDCs(c.auth), CAName: c.ca, Template: c.template, CommonName: *cn, OutCertPath: c.certOut, OutKeyPath: c.keyOut}
+	pkOpts := kerberos.PKINITOptions{
+		Username: c.auth.User, Realm: c.realmValue(), KDC: host,
+		CertPath: c.certOut, KeyPath: c.keyOut, OutCCache: *out,
+		KDCCertPath: c.auth.PKINITKDCCert, KDCAnchorPaths: []string(c.auth.PKINITCAs), InsecureSkipKDCVerification: c.auth.PKINITInsecure,
+	}
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   capFor("operate.adcsops.chain", "Certificate request -> PKINIT TGT -> UnPAC-the-hash chain", "high", model.MutationWrite),
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun, Targets: []string{host},

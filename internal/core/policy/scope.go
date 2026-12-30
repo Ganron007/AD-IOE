@@ -105,6 +105,38 @@ func normalizeHost(s string) string {
 	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(s)), ".")
 }
 
+// parseScopedAddr parses an IP literal without an IPv6 zone identifier and
+// converts IPv4-mapped IPv6 addresses to their canonical IPv4 form.
+func normalizeAddr(addr netip.Addr) netip.Addr {
+	if addr.Zone() != "" {
+		addr = addr.WithZone("")
+	}
+	return addr.Unmap()
+}
+
+func parseScopedAddr(s string) (netip.Addr, bool) {
+	s = strings.Trim(strings.TrimSpace(s), "[]")
+	addr, err := netip.ParseAddr(s)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return normalizeAddr(addr), true
+}
+
+func normalizePrefix(prefix netip.Prefix) (netip.Prefix, bool) {
+	if !prefix.IsValid() {
+		return netip.Prefix{}, false
+	}
+	if prefix.Addr().Is4In6() {
+		bits := prefix.Bits() - 96
+		if bits < 0 {
+			return netip.Prefix{}, false
+		}
+		prefix = netip.PrefixFrom(prefix.Addr().Unmap(), bits)
+	}
+	return prefix.Masked(), true
+}
+
 func matchesDomain(domain, target string) bool {
 	d := normalizeHost(domain)
 	if d == "" {
@@ -123,8 +155,12 @@ func matchesHostPattern(pattern, target string) bool {
 		if err != nil {
 			return false
 		}
-		addr, err := netip.ParseAddr(strings.Trim(target, "[]"))
-		if err != nil {
+		prefix, ok := normalizePrefix(prefix)
+		if !ok {
+			return false
+		}
+		addr, ok := parseScopedAddr(target)
+		if !ok {
 			return false
 		}
 		return prefix.Contains(addr)
@@ -136,8 +172,8 @@ func matchesHostPattern(pattern, target string) bool {
 	if p == target {
 		return true
 	}
-	if pAddr, err := netip.ParseAddr(strings.Trim(p, "[]")); err == nil {
-		if tAddr, err := netip.ParseAddr(strings.Trim(target, "[]")); err == nil {
+	if pAddr, ok := parseScopedAddr(p); ok {
+		if tAddr, ok := parseScopedAddr(target); ok {
 			return pAddr == tAddr
 		}
 	}

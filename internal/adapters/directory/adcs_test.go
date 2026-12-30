@@ -41,7 +41,8 @@ func TestADCSInventoryFromEntries(t *testing.T) {
 		"name":                          {"VulnTemplate"},
 		"displayName":                   {"Vulnerable"},
 		"msPKI-Certificate-Name-Flag":   {"1"},
-		"msPKI-Enrollment-Flag":         {"524288"}, // CT_FLAG_NO_SECURITY_EXTENSION (0x80000)
+		"msPKI-Enrollment-Flag":         {"524294"}, // CT_FLAG_NO_SECURITY_EXTENSION (0x80000) | CT_FLAG_PEND_ALL_REQUESTS (0x2)
+		"msPKI-RA-Signature":            {"1"},
 		"pKIExtendedKeyUsage":           {"1.3.6.1.5.5.7.3.2"},
 		"msPKI-Template-Schema-Version": {"2"},
 		"nTSecurityDescriptor":          {tplSD},
@@ -80,7 +81,8 @@ func TestADCSInventoryFromEntries(t *testing.T) {
 		t.Fatalf("templates: %+v", byType["certificate_template"])
 	}
 	tplEnt := byType["certificate_template"][0].Data
-	if tplEnt["low_priv_enrollment"] != true || tplEnt["no_security_extension"] != true {
+	if tplEnt["low_priv_enrollment"] != true || tplEnt["no_security_extension"] != true ||
+		tplEnt["manager_approval"] != true || tplEnt["ra_signatures"] != uint32(1) {
 		t.Errorf("template flags: %+v", tplEnt)
 	}
 	if ep, _ := tplEnt["enrollment_principals"].([]string); len(ep) != 1 {

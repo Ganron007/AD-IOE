@@ -140,6 +140,53 @@ steps:
 	}
 }
 
+func TestScenarioCleanupRunsWhenRecordingFails(t *testing.T) {
+	old := invokeStep
+	t.Cleanup(func() { invokeStep = old })
+	counts := map[string]int{}
+	invokeStep = func(step Step, wsDir string, cliConfirmed bool, stderr io.Writer) (int, string, string) {
+		counts[step.Name]++
+		return cli.ExitOK, "", ""
+	}
+	ws, err := corews.Init(filepath.Join(t.TempDir(), "eng.adioe"), corews.InitOptions{
+		Name: "eng", Kind: corews.KindEngagement, Profile: "operate",
+		Authorization: testutil.ValidAuthorization("ENG-SCEN-AUDIT"),
+		Scope:         corews.Scope{Hosts: []string{"127.0.0.1"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(ws.AuditPath()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(ws.AuditPath(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "audit-failure.yaml")
+	data := []byte(`name: audit-failure
+steps:
+  - name: mutate
+    capability: kerbops.gettgt
+    args:
+      dc: 127.0.0.1
+    cleanup:
+      - name: cleanup
+        capability: winops.service.delete
+        args:
+          target: 127.0.0.1
+          name: test
+`)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, _ := run(t, "run", "-w", ws.Path(), "--authorized", path); code != cli.ExitError {
+		t.Fatalf("scenario exit=%d, want recording failure", code)
+	}
+	if counts["cleanup"] != 1 {
+		t.Fatalf("cleanup count=%d, want 1 after recording failure", counts["cleanup"])
+	}
+}
+
 func TestScenarioConfirmAndReservedKeyValidation(t *testing.T) {
 	ws := engagementWS(t)
 	dir := t.TempDir()

@@ -7,7 +7,6 @@ import (
 	"encoding/pem"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -159,6 +158,12 @@ type PKINITOptions struct {
 	PFXPath     string
 	PFXPassword string
 	OutCCache   string
+	// KDC trust policy. Secure callers must pin the KDC certificate or supply
+	// at least one trusted CA anchor. InsecureSkipKDCVerification is an
+	// explicit lab-only opt-out and cannot be combined with trust anchors.
+	KDCCertPath                 string
+	KDCAnchorPaths              []string
+	InsecureSkipKDCVerification bool
 }
 
 // PKINITGetTGT authenticates with a certificate and private key via PKINIT,
@@ -182,22 +187,23 @@ func PKINITGetTGT(opts PKINITOptions) (ntHashHex string, err error) {
 	}
 	kc := mkerberos.NewClient(opts.Username, strings.ToUpper(strings.TrimSpace(opts.Realm)), strings.TrimSpace(opts.KDC))
 	kc.WithPKINIT(key, certDER)
+	if err := configurePKINITTrust(kc, opts); err != nil {
+		return "", err
+	}
 	if err := kc.GetTGT(); err != nil {
 		return "", fmt.Errorf("kerberos: PKINIT get TGT: %w", err)
 	}
 	if strings.TrimSpace(opts.OutCCache) != "" {
-		if err := fsutil.MkdirPrivate(filepath.Dir(opts.OutCCache)); err != nil {
-			return "", fmt.Errorf("kerberos: prepare PKINIT ccache directory: %w", err)
-		}
 		cc, err := kc.ExportTGTCCache()
 		if err != nil {
 			return "", fmt.Errorf("kerberos: export PKINIT TGT ccache: %w", err)
 		}
-		if err := cc.Save(opts.OutCCache); err != nil {
-			return "", fmt.Errorf("kerberos: save PKINIT TGT ccache: %w", err)
+		blob, err := cc.Marshal()
+		if err != nil {
+			return "", fmt.Errorf("kerberos: encode PKINIT TGT ccache: %w", err)
 		}
-		if err := fsutil.SecureExistingFile(opts.OutCCache); err != nil {
-			return "", fmt.Errorf("kerberos: secure PKINIT TGT ccache: %w", err)
+		if err := fsutil.WriteFileAtomic0600(opts.OutCCache, blob); err != nil {
+			return "", fmt.Errorf("kerberos: save PKINIT TGT ccache: %w", err)
 		}
 	}
 	_, nt, err := kc.UnPACTheHash()
@@ -205,6 +211,70 @@ func PKINITGetTGT(opts PKINITOptions) (ntHashHex string, err error) {
 		return "", fmt.Errorf("kerberos: UnPAC-the-hash: %w", err)
 	}
 	return hex.EncodeToString(nt), nil
+}
+
+func configurePKINITTrust(kc *mkerberos.KerberosClient, opts PKINITOptions) error {
+	if kc == nil {
+		return fmt.Errorf("kerberos: PKINIT client is required")
+	}
+	if opts.InsecureSkipKDCVerification && (strings.TrimSpace(opts.KDCCertPath) != "" || len(opts.KDCAnchorPaths) > 0) {
+		return fmt.Errorf("kerberos: --insecure-pkinit cannot be combined with PKINIT KDC trust anchors")
+	}
+	hasTrustAnchor := false
+	if strings.TrimSpace(opts.KDCCertPath) != "" {
+		certs, err := loadPEMCertificates(opts.KDCCertPath)
+		if err != nil {
+			return fmt.Errorf("kerberos: load PKINIT KDC certificate: %w", err)
+		}
+		if len(certs) != 1 {
+			return fmt.Errorf("kerberos: PKINIT KDC certificate file must contain exactly one certificate")
+		}
+		kc.WithPKINITKDCCert(certs[0].Raw)
+		hasTrustAnchor = true
+	}
+	for _, path := range opts.KDCAnchorPaths {
+		certs, err := loadPEMCertificates(path)
+		if err != nil {
+			return fmt.Errorf("kerberos: load PKINIT CA certificate: %w", err)
+		}
+		kc.WithPKINITAnchors(certs...)
+		hasTrustAnchor = true
+	}
+	if opts.InsecureSkipKDCVerification {
+		kc.InsecureSkipPKINITKDCSignatureCheck()
+		return nil
+	}
+	if !hasTrustAnchor {
+		return fmt.Errorf("kerberos: PKINIT requires --pkinit-kdc-cert, --pkinit-ca, or explicit --insecure-pkinit")
+	}
+	return nil
+}
+
+func loadPEMCertificates(path string) ([]*x509.Certificate, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var certs []*x509.Certificate
+	for len(data) > 0 {
+		block, rest := pem.Decode(data)
+		if block == nil {
+			break
+		}
+		data = rest
+		if block.Type != "CERTIFICATE" {
+			continue
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return nil, err
+		}
+		certs = append(certs, cert)
+	}
+	if len(certs) == 0 {
+		return nil, fmt.Errorf("no PEM certificates found")
+	}
+	return certs, nil
 }
 
 func loadCertAndKey(certPath, keyPath string) ([]byte, *rsa.PrivateKey, error) {

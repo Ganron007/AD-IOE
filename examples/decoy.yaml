@@ -11,13 +11,16 @@ smb:
       secrets.txt: "decoy"
 llmnr:
   enabled: true
+  addr: 10.0.0.5
   spoof_ip: 10.0.0.5
-  names: []
+  names:
+    - printer.lab.local
 nbns:
   enabled: false
   addr: 0.0.0.0:137
   spoof_ip: 10.0.0.5
-  names: []
+  names:
+    - PRINTER
 rpc_services:
   - uuid: 12345678-1234-abcd-ef00-0123456789ab
     major: 1

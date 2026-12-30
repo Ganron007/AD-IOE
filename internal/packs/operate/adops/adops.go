@@ -106,6 +106,7 @@ type common struct {
 	confirmed  bool
 	port       int
 	asJSON     bool
+	preferRC4  bool
 }
 
 func registerCommon(fs *flag.FlagSet, c *common) {
@@ -117,6 +118,7 @@ func registerCommon(fs *flag.FlagSet, c *common) {
 	fs.BoolVar(&c.confirmed, "confirm", false, "confirm destructive action")
 	fs.IntVar(&c.port, "port", 0, "LDAP port for rbcd/gmsa")
 	fs.BoolVar(&c.asJSON, "json", false, "JSON output")
+	fs.BoolVar(&c.preferRC4, "prefer-rc4", false, "prefer RC4 service tickets (default false)")
 }
 
 func capability(id, summary, risk string, mutation model.Mutation) policy.Capability {
@@ -131,12 +133,48 @@ func (c *common) connectLDAP() (*directory.Client, error) {
 	return c.connectLDAPDial("")
 }
 
+func authRealmKDCs(a cli.AuthFlags) map[string]string {
+	if len(a.RealmKDCs) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(a.RealmKDCs))
+	for realm, kdc := range a.RealmKDCs {
+		out[realm] = kdc
+	}
+	return out
+}
+
 func (c *common) connectLDAPDial(dialHost string) (*directory.Client, error) {
 	return directory.Connect(directory.ConnectOptions{
 		Host: strings.TrimSpace(c.auth.DC), DialHost: dialHost, Port: c.port, Domain: c.auth.Domain, User: c.auth.User,
 		Password: c.auth.Password, Hashes: c.auth.Hashes, UseLDAPS: c.auth.LDAPS,
 		UseKerberos: c.auth.Kerberos, StartTLS: c.auth.StartTLS, InsecureSkipVerify: c.auth.Insecure,
+		KDC: c.auth.DC, Realm: strings.ToUpper(strings.TrimSpace(c.auth.Domain)),
+		CCache: c.auth.CCache, Kirbi: c.auth.Kirbi, Keytab: c.auth.Keytab, AESKey: c.auth.AESKey,
+		RealmKDCs: authRealmKDCs(c.auth),
 	})
+}
+
+func hostOpsFromAuth(a cli.AuthFlags, host string) rpc.HostOpsOptions {
+	return rpc.HostOpsOptions{
+		Host: host, Domain: a.Domain, User: a.User, Password: a.Password, Hashes: a.Hashes,
+		Kerberos: a.Kerberos, KDC: a.DC, Realm: strings.ToUpper(strings.TrimSpace(a.Domain)),
+		CCache: a.CCache, Kirbi: a.Kirbi, Keytab: a.Keytab, AESKey: a.AESKey, SPN: a.SPN,
+		ServerName: host, RealmKDCs: authRealmKDCs(a),
+	}
+}
+
+func kerberosOptionsFromAuth(a cli.AuthFlags, realm, kdc string) kerberos.ClientOptions {
+	realm = strings.ToUpper(strings.TrimSpace(realm))
+	return kerberos.ClientOptions{
+		Username: a.User, Realm: realm, KDC: strings.TrimSpace(kdc),
+		Password: a.Password, NTHashHex: ntHashOnly(a.Hashes), AESKeyHex: a.AESKey,
+		KeytabPath: a.Keytab, CCachePath: a.CCache, KirbiPath: a.Kirbi,
+		PKINITCertPath: a.PKINITCert, PKINITKeyPath: a.PKINITKey,
+		PKINITKDCCertPath: a.PKINITKDCCert, PKINITAnchorPaths: []string(a.PKINITCAs),
+		PKINITInsecure: a.PKINITInsecure, RealmKDCs: authRealmKDCs(a),
+		KDCResolver: kerberos.PinnedKDCResolver(realm, kdc, authRealmKDCs(a)),
+	}
 }
 
 func (c *common) connectLDAPPinned(approved []policy.Endpoint) (*directory.Client, error) {
@@ -213,7 +251,12 @@ func runDCSync(args []string, stdout, stderr io.Writer) int {
 		return cli.ExitUsage
 	}
 	kdc := strings.TrimSpace(c.auth.DC)
-	opts := rpc.DCSyncOptions{Host: kdc, Domain: c.auth.Domain, User: c.auth.User, Password: c.auth.Password, Hashes: c.auth.Hashes}
+	opts := rpc.DCSyncOptions{
+		Host: kdc, Domain: c.auth.Domain, User: c.auth.User, Password: c.auth.Password, Hashes: c.auth.Hashes,
+		Kerberos: c.auth.Kerberos, KDC: kdc, Realm: strings.ToUpper(strings.TrimSpace(c.auth.Domain)),
+		CCache: c.auth.CCache, Kirbi: c.auth.Kirbi, Keytab: c.auth.Keytab, AESKey: c.auth.AESKey,
+		SPN: c.auth.SPN, RealmKDCs: authRealmKDCs(c.auth),
+	}
 	asJSON := c.asJSON
 	printAccounts := func(accounts []rpc.DCSyncAccountSecrets) {
 		if asJSON {
@@ -229,7 +272,18 @@ func runDCSync(args []string, stdout, stderr io.Writer) int {
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun,
 		Targets: []string{kdc}, Endpoints: []policy.Endpoint{endpointFor(kdc, 0, 135)}, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		opts.Host = approvedHost(approved, kdc)
+		pinned, ok := (policy.Decision{Endpoints: approved}).First()
+		if !ok {
+			return "", nil, fmt.Errorf("policy allowed target but returned no pinned endpoint")
+		}
+		opts.Host = pinned.DialHost()
+		if strings.TrimSpace(opts.SPN) == "" {
+			opts.SPN = "host/" + kdc
+		}
+		opts.AuthorizePort = func(_ string, port int) error {
+			_, err := (&policy.Gate{}).AuthorizePort(w, pinned, port)
+			return err
+		}
 		if *all {
 			accounts, err := rpc.DCSyncAll(opts, *nc)
 			if err != nil {
@@ -307,13 +361,16 @@ func runRBCD(args []string, stdout, stderr io.Writer) int {
 		mutation = model.MutationWrite
 		risk = "high"
 	}
+	if action == "clear" {
+		mutation = model.MutationDestructive
+	}
 	kdc := strings.TrimSpace(c.auth.DC)
 	dn := *target
 	allowed := []string(sids)
 	asJSON := c.asJSON
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   capability("operate.adops.rbcd."+action, "RBCD "+action+" operation", risk, mutation),
-		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun,
+		WorkspaceDir: c.wsDir, Authorized: c.authorized, Confirmed: c.confirmed, DryRun: c.dryRun,
 		Targets: []string{kdc}, Endpoints: []policy.Endpoint{c.ldapEndpoint()}, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
 		client, err := c.connectLDAPPinned(approved)
@@ -382,7 +439,8 @@ func runTargetedKerberoast(args []string, stdout, stderr io.Writer) int {
 	kdc := strings.TrimSpace(c.auth.DC)
 	dn, spn, fmtName := *target, c.auth.SPN, *format
 	realm := strings.ToUpper(strings.TrimSpace(c.auth.Domain))
-	kopts := kerberos.ClientOptions{Username: c.auth.User, Realm: realm, KDC: kdc, Password: c.auth.Password, NTHashHex: ntHashOnly(c.auth.Hashes), AESKeyHex: c.auth.AESKey, KeytabPath: c.auth.Keytab, PreferRC4: true}
+	kopts := kerberosOptionsFromAuth(c.auth, realm, kdc)
+	kopts.PreferRC4 = c.preferRC4
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   capability("operate.adops.targeted-kerberoast", "Temporarily set an SPN and Kerberoast the target", "high", model.MutationWrite),
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun, Targets: []string{kdc},

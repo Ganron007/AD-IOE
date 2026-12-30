@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -219,17 +220,60 @@ func TestLabLoopbackUsesResolvedAddresses(t *testing.T) {
 	labWS := func() *workspace.Workspace {
 		return &workspace.Workspace{Kind: workspace.KindCase, Profile: string(ProfileLab)}
 	}
-	res := &recordingResolver{ips: map[string][]string{"fixture.lab.test": {"127.0.0.1"}}}
+	res := &recordingResolver{ips: map[string][]string{"fixture.lab.test": {"127.0.0.1"}, "localhost": {"127.0.0.1"}}}
 	g := &Gate{Resolver: res}
+	// Literal loopback is allowed in ProfileLab without an engagement and
+	// performs no DNS lookup.
+	for _, host := range []string{"127.0.0.1", "::1"} {
+		decision, err := g.Authorize(Request{
+			Capability: writeCap(), Workspace: labWS(), Authorized: true,
+			Endpoints: []Endpoint{{Host: host, Port: 445}}, Now: now,
+		})
+		if err != nil {
+			t.Fatalf("literal loopback %q should be allowed without engagement: %v", host, err)
+		}
+		if len(decision.Endpoints) == 0 {
+			t.Fatalf("literal loopback %q returned no pinned endpoint", host)
+		}
+	}
+	if len(res.calls) != 0 {
+		t.Fatalf("literal loopback performed DNS lookups: %v", res.calls)
+	}
 	decision, err := g.Authorize(Request{
 		Capability: writeCap(), Workspace: labWS(), Authorized: true,
+		Endpoints: []Endpoint{{Host: "localhost", Port: 445}}, Now: now,
+	})
+	if err != nil || len(decision.Endpoints) == 0 {
+		t.Fatalf("localhost should be allowed without engagement: err=%v endpoints=%+v", err, decision.Endpoints)
+	}
+	res.calls = nil
+	// A non-literal lab hostname resolving to loopback still needs a valid
+	// engagement authorization: unauthorized runs must not leak DNS queries.
+	if _, err := g.Authorize(Request{
+		Capability: writeCap(), Workspace: labWS(), Authorized: true,
+		Endpoints: []Endpoint{{Host: "fixture.lab.test", Port: 445}}, Now: now,
+	}); err == nil || !IsDenial(err) {
+		t.Fatalf("lab hostname without engagement must be denied, got %v", err)
+	}
+	if len(res.calls) != 0 {
+		t.Fatalf("unauthorized lab hostname performed DNS lookups: %v", res.calls)
+	}
+
+	from, until := now.Add(-time.Hour), now.Add(time.Hour)
+	eng := engagementWS(workspace.Scope{Hosts: []string{"fixture.lab.test"}}, &from, &until)
+	eng.Profile = string(ProfileLab)
+	decision, err = g.Authorize(Request{
+		Capability: writeCap(), Workspace: eng, Authorized: true,
 		Endpoints: []Endpoint{{Host: "fixture.lab.test", Port: 445}}, Now: now,
 	})
 	if err != nil {
-		t.Fatalf("loopback lab name should be allowed without engagement: %v", err)
+		t.Fatalf("authorized loopback lab name should be allowed: %v", err)
 	}
 	if pinned, _ := decision.First(); pinned.DialHost() != "127.0.0.1" {
 		t.Fatalf("lab pinned address = %+v", decision.Endpoints)
+	}
+	if len(res.calls) == 0 {
+		t.Fatal("authorized hostname should have resolved")
 	}
 
 	res.ips["fixture.lab.test"] = []string{"10.0.0.5"}
@@ -238,6 +282,40 @@ func TestLabLoopbackUsesResolvedAddresses(t *testing.T) {
 		Endpoints: []Endpoint{{Host: "fixture.lab.test", Port: 445}}, Now: now,
 	}); err == nil || !IsDenial(err) {
 		t.Fatalf("non-loopback target without scope must be denied, got %v", err)
+	}
+}
+
+func TestMappedIPv6ExclusionDenied(t *testing.T) {
+	scope := workspace.Scope{
+		Hosts:        []string{"127.0.0.0/8", "10.0.0.0/24"},
+		ExcludeHosts: []string{"127.0.0.1", "::ffff:10.0.0.9"},
+	}
+	if ScopeAllows(scope, "::ffff:127.0.0.1") {
+		t.Fatal("IPv4-mapped loopback bypassed ExcludeHosts 127.0.0.1")
+	}
+	if ScopeAllows(scope, "::ffff:10.0.0.9") {
+		t.Fatal("IPv4-mapped address bypassed ExcludeHosts")
+	}
+	if !ScopeAllows(workspace.Scope{Hosts: []string{"127.0.0.0/8"}}, "::ffff:127.0.0.5") {
+		t.Fatal("IPv4-mapped allowed address not matched by IPv4 CIDR")
+	}
+	if ScopeAllows(workspace.Scope{Hosts: []string{"10.0.0.0/24"}, ExcludeHosts: []string{"127.0.0.1"}}, "::ffff:127.0.0.1") {
+		t.Fatal("mapped loopback should be excluded")
+	}
+	// Zone identifiers are stripped before pattern matching.
+	if !ScopeAllows(workspace.Scope{Hosts: []string{"fe80::1"}}, "fe80::1%eth0") {
+		t.Fatal("zoned IPv6 target should match its address pattern")
+	}
+	g := &Gate{Resolver: &recordingResolver{}}
+	ws := &workspace.Workspace{
+		Kind: workspace.KindCase, Profile: string(ProfileLab),
+		Scope: workspace.Scope{Hosts: []string{"127.0.0.0/8"}, ExcludeHosts: []string{"127.0.0.1"}},
+	}
+	if _, err := g.Authorize(Request{
+		Capability: writeCap(), Workspace: ws, Authorized: true,
+		Endpoints: []Endpoint{{Host: "::ffff:127.0.0.1", Port: 445}},
+	}); err == nil || !IsDenial(err) {
+		t.Fatalf("mapped excluded loopback should be denied by gate, got %v", err)
 	}
 }
 
@@ -251,5 +329,32 @@ func TestAuthorizationRequiresBoundedReference(t *testing.T) {
 		Endpoints: []Endpoint{{Host: "127.0.0.1", Port: 445}}, Now: now,
 	}); err == nil || !IsDenial(err) {
 		t.Fatalf("unbounded authorization must be denied, got %v", err)
+	}
+}
+
+func TestAuthorizePortRevalidatesDynamicPortWithoutDNS(t *testing.T) {
+	res := &recordingResolver{}
+	g := &Gate{Resolver: res}
+	ws := testAuthWS(workspace.Scope{Hosts: []string{"dc01.lab.local"}, Ports: []string{"135", "49152"}})
+	approved := Endpoint{Host: "dc01.lab.local", Port: 135, Addr: netip.MustParseAddr("10.0.0.5")}
+	got, err := g.AuthorizePort(ws, approved, 49152)
+	if err != nil {
+		t.Fatalf("allowed dynamic port: %v", err)
+	}
+	if got.Port != 49152 || got.DialAddress() != "10.0.0.5:49152" {
+		t.Fatalf("reauthorized endpoint = %+v", got)
+	}
+	if _, err := g.AuthorizePort(ws, approved, 49153); err == nil || !IsDenial(err) {
+		t.Fatalf("disallowed dynamic port must be denied, got %v", err)
+	}
+	if _, err := g.AuthorizePort(ws, approved, 0); err == nil || !IsDenial(err) {
+		t.Fatalf("zero dynamic port must be denied, got %v", err)
+	}
+	ws.Scope.ExcludeHosts = []string{"10.0.0.5"}
+	if _, err := g.AuthorizePort(ws, approved, 49152); err == nil || !IsDenial(err) {
+		t.Fatalf("excluded resolved address must be denied, got %v", err)
+	}
+	if len(res.calls) != 0 {
+		t.Fatalf("dynamic port revalidation performed DNS: %v", res.calls)
 	}
 }

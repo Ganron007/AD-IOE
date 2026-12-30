@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -49,13 +50,17 @@ func (w *Workspace) Verify() (*VerifyResult, error) {
 		{"reports directory", w.ReportsDir(), true},
 		{"exports directory", w.ExportsDir(), true},
 	} {
-		info, err := os.Stat(p.path)
+		info, err := os.Lstat(p.path)
 		if err != nil {
 			if os.IsNotExist(err) {
 				addProblem("missing %s", p.label)
 			} else {
-				addProblem("stat %s: %v", p.label, err)
+				addProblem("lstat %s: %v", p.label, err)
 			}
+			continue
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			addProblem("%s is a symlink", p.label)
 			continue
 		}
 		if p.isDir && !info.IsDir() {
@@ -66,7 +71,7 @@ func (w *Workspace) Verify() (*VerifyResult, error) {
 		}
 	}
 
-	manifestCount, manifestProblems := verifyManifestFile(w)
+	manifestCount, manifestProblems, manifestIDs := verifyManifestFile(w)
 	res.ManifestEntries = manifestCount
 	res.Problems = append(res.Problems, manifestProblems...)
 
@@ -74,26 +79,26 @@ func (w *Workspace) Verify() (*VerifyResult, error) {
 	res.AuditEntries = auditCount
 	res.Problems = append(res.Problems, auditProblems...)
 
-	if dbInfo, err := os.Stat(w.DBPath()); err == nil && !dbInfo.IsDir() {
-		res.Problems = append(res.Problems, verifyStoreFile(w.DBPath())...)
+	if dbInfo, err := os.Lstat(w.DBPath()); err == nil && !dbInfo.IsDir() {
+		res.Problems = append(res.Problems, verifyStoreFile(w.DBPath(), manifestIDs)...)
 	}
 
 	res.OK = len(res.Problems) == 0
 	return res, nil
 }
 
-func verifyManifestFile(w *Workspace) (int, []string) {
+func verifyManifestFile(w *Workspace) (int, []string, map[string]bool) {
 	var problems []string
+	seenIDs := map[string]bool{}
 	f, err := os.Open(w.ManifestPath())
 	if err != nil {
 		if os.IsNotExist(err) {
-			return 0, problems // already reported as missing
+			return 0, problems, seenIDs // already reported as missing
 		}
-		return 0, []string{fmt.Sprintf("manifest: open: %v", err)}
+		return 0, []string{fmt.Sprintf("manifest: open: %v", err)}, seenIDs
 	}
 	defer f.Close()
 
-	seenIDs := map[string]bool{}
 	count := 0
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
@@ -137,13 +142,23 @@ func verifyManifestFile(w *Workspace) (int, []string) {
 			continue
 		}
 		abs := filepath.Join(w.path, filepath.FromSlash(rel))
-		info, err := os.Stat(abs)
+		info, err := os.Lstat(abs)
 		if err != nil {
 			problems = append(problems, fmt.Sprintf("%s: stored_path %q: %v", prefix, rel, err))
 			continue
 		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			problems = append(problems, fmt.Sprintf("%s: stored_path %q is a symlink", prefix, rel))
+			continue
+		}
 		if !info.Mode().IsRegular() {
 			problems = append(problems, fmt.Sprintf("%s: stored_path %q is not a regular file", prefix, rel))
+			continue
+		}
+		realRoot, rerr := filepath.EvalSymlinks(w.path)
+		realAbs, aerr := filepath.EvalSymlinks(abs)
+		if rerr != nil || aerr != nil || !pathWithinRoot(realRoot, realAbs) {
+			problems = append(problems, fmt.Sprintf("%s: stored_path %q escapes the workspace", prefix, rel))
 			continue
 		}
 		if info.Size() != a.Size {
@@ -161,7 +176,15 @@ func verifyManifestFile(w *Workspace) (int, []string) {
 	if err := scanner.Err(); err != nil {
 		problems = append(problems, fmt.Sprintf("manifest: read: %v", err))
 	}
-	return count, problems
+	return count, problems, seenIDs
+}
+
+func pathWithinRoot(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) && !filepath.IsAbs(rel))
 }
 
 func verifyAuditFile(w *Workspace) (int, []string) {
@@ -206,7 +229,9 @@ func verifyAuditFile(w *Workspace) (int, []string) {
 		} else if rec.Hash != computed {
 			problems = append(problems, fmt.Sprintf("audit: line %d (seq %d): hash mismatch", lineNo, rec.Seq))
 		}
-		if rec.WorkspaceID != "" && w.WorkspaceID != "" && rec.WorkspaceID != w.WorkspaceID {
+		if strings.TrimSpace(rec.WorkspaceID) == "" {
+			problems = append(problems, fmt.Sprintf("audit: line %d (seq %d): workspace_id is empty", lineNo, rec.Seq))
+		} else if w.WorkspaceID != "" && rec.WorkspaceID != w.WorkspaceID {
 			problems = append(problems, fmt.Sprintf("audit: line %d (seq %d): workspace_id %q does not match %q", lineNo, rec.Seq, rec.WorkspaceID, w.WorkspaceID))
 		}
 		if rec.Hash == "" {
@@ -222,9 +247,26 @@ func verifyAuditFile(w *Workspace) (int, []string) {
 	return count, problems
 }
 
-func verifyStoreFile(dbPath string) []string {
+func readonlySQLiteDSN(dbPath string) string {
+	abs, err := filepath.Abs(dbPath)
+	if err != nil {
+		abs = dbPath
+	}
+	p := filepath.ToSlash(abs)
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	u := url.URL{Scheme: "file", Path: p}
+	q := u.Query()
+	q.Set("mode", "ro")
+	q.Set("immutable", "1")
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+func verifyStoreFile(dbPath string, manifestIDs map[string]bool) []string {
 	var problems []string
-	db, err := sql.Open("sqlite", dbPath)
+	db, err := sql.Open("sqlite", readonlySQLiteDSN(dbPath))
 	if err != nil {
 		return []string{fmt.Sprintf("store: open: %v", err)}
 	}
@@ -247,9 +289,56 @@ func verifyStoreFile(dbPath string) []string {
 			problems = append(problems, fmt.Sprintf("store: integrity_check rows: %v", err))
 		}
 		_ = rows.Close()
-		if len(results) > 0 && !(len(results) == 1 && results[0] == "ok") {
+		if len(results) == 0 {
+			problems = append(problems, "store: integrity_check returned no rows")
+		} else if !(len(results) == 1 && results[0] == "ok") {
 			problems = append(problems, fmt.Sprintf("store: integrity_check failed: %s", strings.Join(results, "; ")))
 		}
+	}
+
+	if fkRows, err := db.Query(`PRAGMA foreign_key_check`); err != nil {
+		problems = append(problems, fmt.Sprintf("store: foreign_key_check: %v", err))
+	} else {
+		violations := 0
+		for fkRows.Next() {
+			var table, parent, fkid sql.NullString
+			var rowid sql.NullInt64
+			if err := fkRows.Scan(&table, &rowid, &parent, &fkid); err != nil {
+				problems = append(problems, fmt.Sprintf("store: foreign_key_check scan: %v", err))
+				break
+			}
+			violations++
+			if violations <= 5 {
+				problems = append(problems, fmt.Sprintf("store: foreign key violation table=%q rowid=%v parent=%q fkid=%q", table.String, rowid.Int64, parent.String, fkid.String))
+			}
+		}
+		if err := fkRows.Err(); err != nil {
+			problems = append(problems, fmt.Sprintf("store: foreign_key_check rows: %v", err))
+		}
+		_ = fkRows.Close()
+		if violations > 5 {
+			problems = append(problems, fmt.Sprintf("store: foreign_key_check found %d violations total", violations))
+		}
+	}
+
+	if evRows, err := db.Query(`SELECT finding_id, artifact_id FROM finding_evidence ORDER BY finding_id, rowid`); err != nil {
+		problems = append(problems, fmt.Sprintf("store: query finding_evidence: %v", err))
+	} else {
+		for evRows.Next() {
+			var findingID int64
+			var artifactID string
+			if err := evRows.Scan(&findingID, &artifactID); err != nil {
+				problems = append(problems, fmt.Sprintf("store: scan finding_evidence: %v", err))
+				break
+			}
+			if !manifestIDs[artifactID] {
+				problems = append(problems, fmt.Sprintf("store: finding_evidence finding_id=%d references artifact_id %q missing from manifest", findingID, artifactID))
+			}
+		}
+		if err := evRows.Err(); err != nil {
+			problems = append(problems, fmt.Sprintf("store: finding_evidence rows: %v", err))
+		}
+		_ = evRows.Close()
 	}
 
 	var versionText string

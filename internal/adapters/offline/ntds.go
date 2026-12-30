@@ -26,6 +26,7 @@ const (
 	attrIDSIDHistory         uint32 = 590433
 	attrIDServicePrincipal   uint32 = 590595
 	attrIDUserPrincipalName  uint32 = 590480
+	attrIDAdminCount         uint32 = 589974
 )
 
 // NTDSAccount is one account recovered from ntds.dit with core secret material
@@ -33,6 +34,7 @@ const (
 type NTDSAccount struct {
 	SAMAccountName     string
 	UPN                string
+	SID                string
 	RID                uint32
 	UserAccountControl uint32
 	Enabled            bool
@@ -64,7 +66,18 @@ func (a NTDSAccount) IsMachine() bool {
 // LoadNTDS reads ntds.dit at ditPath with the supplied boot key and returns all
 // security-principal accounts. Raw LM/NT hashes are returned on the struct for
 // explicit secret workflows; use NTDSEntities for persistence/reporting.
-func LoadNTDS(ditPath string, bootKey []byte) ([]NTDSAccount, error) {
+// A panic in the vendored ESE/NTDS parser is converted into a structured error.
+func LoadNTDS(ditPath string, bootKey []byte) (accounts []NTDSAccount, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			accounts = nil
+			err = fmt.Errorf("offline: corrupt ntds.dit parser panic: %v", r)
+		}
+	}()
+	return loadNTDS(ditPath, bootKey)
+}
+
+func loadNTDS(ditPath string, bootKey []byte) ([]NTDSAccount, error) {
 	if len(bootKey) < 16 {
 		return nil, fmt.Errorf("offline: boot key must be at least 16 bytes")
 	}
@@ -117,6 +130,9 @@ func LoadNTDS(ditPath string, bootKey []byte) ([]NTDSAccount, error) {
 		if acct == nil {
 			continue
 		}
+		if formatted, ok := formatNTDSSID(sid); ok {
+			acct.SID = formatted
+		}
 		upnCol := attrCols["userprincipalname"]
 		if upnCol == "" {
 			upnCol = ntds.AttUserPrincipalName
@@ -136,6 +152,13 @@ func LoadNTDS(ditPath string, bootKey []byte) ([]NTDSAccount, error) {
 		} else if col := attrCols["lastlogon"]; col != "" {
 			if ft, ok := row.Int64(col); ok && ft > 0 {
 				acct.LastLogonTimestamp = filetimeToTime(uint64(ft))
+			}
+		}
+		if col := attrCols["admincount"]; col != "" {
+			if v, ok := row.Uint32(col); ok {
+				acct.AdminCount = v
+			} else if v, ok := row.Int64(col); ok && v >= 0 {
+				acct.AdminCount = uint32(v)
 			}
 		}
 		if col := attrCols["serviceprincipalname"]; col != "" {
@@ -158,6 +181,41 @@ func LoadNTDS(ditPath string, bootKey []byte) ([]NTDSAccount, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].RID < out[j].RID })
 	return out, nil
+}
+
+// formatNTDSSID converts an NTDS objectSid blob to standard SID string form.
+// NTDS stores the trailing RID sub-authority big-endian while the preceding
+// sub-authorities use the usual little-endian binary SID layout.
+func formatNTDSSID(raw []byte) (string, bool) {
+	if len(raw) < 8 {
+		return "", false
+	}
+	revision := raw[0]
+	count := int(raw[1])
+	if count < 0 || count > 15 || len(raw) < 8+4*count {
+		return "", false
+	}
+	var authority uint64
+	for _, b := range raw[2:8] {
+		authority = (authority << 8) | uint64(b)
+	}
+	var b strings.Builder
+	b.WriteString("S-")
+	b.WriteString(strconv.Itoa(int(revision)))
+	b.WriteByte('-')
+	b.WriteString(strconv.FormatUint(authority, 10))
+	for i := 0; i < count; i++ {
+		off := 8 + 4*i
+		var sub uint32
+		if i == count-1 {
+			sub = binary.BigEndian.Uint32(raw[off : off+4])
+		} else {
+			sub = binary.LittleEndian.Uint32(raw[off : off+4])
+		}
+		b.WriteByte('-')
+		b.WriteString(strconv.FormatUint(uint64(sub), 10))
+	}
+	return b.String(), true
 }
 
 // HashFingerprint returns the SHA-256 hex fingerprint of a raw NT/LM hash.
@@ -196,6 +254,9 @@ func NTDSEntities(accounts []NTDSAccount, artifactID string) []model.Entity {
 		if a.UPN != "" {
 			data["upn"] = a.UPN
 		}
+		if a.SID != "" {
+			data["sid"] = a.SID
+		}
 		if len(a.SPNs) > 0 {
 			data["spns"] = a.SPNs
 		}
@@ -205,9 +266,13 @@ func NTDSEntities(accounts []NTDSAccount, artifactID string) []model.Entity {
 		if !a.LastLogonTimestamp.IsZero() {
 			data["last_logon_timestamp"] = a.LastLogonTimestamp.Format(time.RFC3339)
 		}
+		key := a.SID
+		if key == "" {
+			key = fmt.Sprintf("rid:%d", a.RID)
+		}
 		ent := model.Entity{
 			Type: "account",
-			Key:  fmt.Sprintf("rid:%d", a.RID),
+			Key:  key,
 			Name: a.SAMAccountName,
 			Data: data,
 		}
@@ -242,6 +307,7 @@ func resolveExtendedAttributes(table *ese.Table) (map[string]string, error) {
 		"sidhistory":           attrIDSIDHistory,
 		"serviceprincipalname": attrIDServicePrincipal,
 		"userprincipalname":    attrIDUserPrincipalName,
+		"admincount":           attrIDAdminCount,
 	} {
 		if col := colByAttrID[id]; col != "" {
 			out[name] = col

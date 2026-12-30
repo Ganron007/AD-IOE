@@ -15,9 +15,21 @@ type Stream struct {
 	Server         Endpoint
 	ClientToServer []byte
 	ServerToClient []byte
-	FirstSeen      time.Time
-	LastSeen       time.Time
-	Gaps           int
+	// Segment metadata preserves capture timestamps for protocol events without
+	// allocating one timestamp per reassembled byte.
+	ClientToServerSegments []StreamSegment
+	ServerToClientSegments []StreamSegment
+	FirstSeen              time.Time
+	LastSeen               time.Time
+	Gaps                   int
+}
+
+// StreamSegment identifies the capture time and reassembled offset of a TCP
+// payload segment.
+type StreamSegment struct {
+	Offset    int64
+	Length    int
+	Timestamp time.Time
 }
 
 // Endpoint is an IP/port pair.
@@ -119,25 +131,30 @@ func ReassembleWithLimits(packets []Packet, limits Limits) ([]Stream, []Datagram
 	var reassembledBytes int64
 	for _, key := range keys {
 		f := flows[key]
-		c2s, gaps1, err := joinSegments(f.segments[0], limits.MaxStreamBytes, limits.MaxReassembledBytes, reassembledBytes)
+		c2s, c2sTimes, gaps1, err := joinSegmentsTimed(f.segments[0], limits.MaxStreamBytes, limits.MaxReassembledBytes, reassembledBytes)
 		if err != nil {
 			return nil, nil, err
 		}
 		reassembledBytes += int64(len(c2s))
-		s2c, gaps2, err := joinSegments(f.segments[1], limits.MaxStreamBytes, limits.MaxReassembledBytes, reassembledBytes)
+		s2c, s2cTimes, gaps2, err := joinSegmentsTimed(f.segments[1], limits.MaxStreamBytes, limits.MaxReassembledBytes, reassembledBytes)
 		if err != nil {
 			return nil, nil, err
 		}
 		reassembledBytes += int64(len(s2c))
-		out = append(out, Stream{Key: key, Client: f.client, Server: f.server, ClientToServer: c2s, ServerToClient: s2c, FirstSeen: f.first, LastSeen: f.last, Gaps: f.gaps + gaps1 + gaps2})
+		out = append(out, Stream{Key: key, Client: f.client, Server: f.server, ClientToServer: c2s, ServerToClient: s2c, ClientToServerSegments: c2sTimes, ServerToClientSegments: s2cTimes, FirstSeen: f.first, LastSeen: f.last, Gaps: f.gaps + gaps1 + gaps2})
 	}
 	sort.Slice(datagrams, func(i, j int) bool { return datagrams[i].Timestamp.Before(datagrams[j].Timestamp) })
 	return out, datagrams, nil
 }
 
 func joinSegments(segments []tcpSegment, maxStreamBytes int, maxReassembledBytes int64, reassembledUsed int64) ([]byte, int, error) {
+	out, _, gaps, err := joinSegmentsTimed(segments, maxStreamBytes, maxReassembledBytes, reassembledUsed)
+	return out, gaps, err
+}
+
+func joinSegmentsTimed(segments []tcpSegment, maxStreamBytes int, maxReassembledBytes int64, reassembledUsed int64) ([]byte, []StreamSegment, int, error) {
 	if len(segments) == 0 {
-		return nil, 0, nil
+		return nil, nil, 0, nil
 	}
 	sort.Slice(segments, func(i, j int) bool { return segments[i].seq < segments[j].seq })
 	start := segments[0].seq
@@ -148,14 +165,14 @@ func joinSegments(segments []tcpSegment, maxStreamBytes int, maxReassembledBytes
 		}
 	}
 	if end < start {
-		return nil, len(segments), fmt.Errorf("capture: TCP sequence span overflow")
+		return nil, nil, len(segments), fmt.Errorf("capture: TCP sequence span overflow")
 	}
 	size := int64(end - start)
 	if size > int64(maxStreamBytes) {
-		return nil, len(segments), &LimitError{Resource: "stream bytes", Limit: int64(maxStreamBytes)}
+		return nil, nil, len(segments), &LimitError{Resource: "stream bytes", Limit: int64(maxStreamBytes)}
 	}
 	if maxReassembledBytes > 0 && (size > maxReassembledBytes || reassembledUsed > maxReassembledBytes-size) {
-		return nil, len(segments), &LimitError{Resource: "reassembled bytes", Limit: maxReassembledBytes}
+		return nil, nil, len(segments), &LimitError{Resource: "reassembled bytes", Limit: maxReassembledBytes}
 	}
 	type interval struct{ lo, hi int64 }
 	intervals := make([]interval, 0, len(segments))
@@ -193,6 +210,7 @@ func joinSegments(segments []tcpSegment, maxStreamBytes int, maxReassembledBytes
 		covered += iv.hi - iv.lo
 	}
 	out := make([]byte, int(size))
+	timed := make([]StreamSegment, 0, len(segments))
 	for _, s := range segments {
 		if len(s.data) == 0 {
 			continue
@@ -201,10 +219,27 @@ func joinSegments(segments []tcpSegment, maxStreamBytes int, maxReassembledBytes
 		if lo >= size {
 			continue
 		}
+		timed = append(timed, StreamSegment{Offset: lo, Length: len(s.data), Timestamp: s.stamp})
 		copy(out[lo:], s.data[:min(int64(len(s.data)), size-lo)])
 	}
 	gaps := int(size - covered)
-	return out, gaps, nil
+	return out, timed, gaps, nil
+}
+
+func (s Stream) timestampAt(segments []StreamSegment, offset int) time.Time {
+	var found time.Time
+	for _, seg := range segments {
+		if offset < int(seg.Offset) || offset >= int(seg.Offset)+seg.Length {
+			continue
+		}
+		if found.IsZero() || seg.Timestamp.Before(found) {
+			found = seg.Timestamp
+		}
+	}
+	if found.IsZero() {
+		return s.FirstSeen
+	}
+	return found
 }
 
 func (s tcpSegment) end() uint32 { return s.seq + uint32(len(s.data)) }

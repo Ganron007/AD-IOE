@@ -162,7 +162,7 @@ func runList(args []string, stdout, stderr io.Writer) int {
 	return cli.ExitOK
 }
 
-func runScenario(args []string, stdout, stderr io.Writer) int {
+func runScenario(args []string, stdout, stderr io.Writer) (code int) {
 	fs := newFlagSet("run", "usage: adioe-scenarios run <scenario.yaml> -w <workspace> --authorized [--dry-run]", stderr)
 	wsDir := fs.String("workspace", "", "engagement workspace")
 	fs.StringVar(wsDir, "w", "", "engagement workspace (alias)")
@@ -209,7 +209,10 @@ func runScenario(args []string, stdout, stderr io.Writer) int {
 		return cli.ExitError
 	}
 	if *dryRun {
-		_, _ = w.AppendAudit(corews.AuditRecord{CapabilityID: cap.ID, Mutation: string(cap.Mutation), Profile: w.Profile, Targets: targets, ArgsRedacted: cli.RedactArgs(args), Result: "dry-run"})
+		if _, err := w.AppendAudit(corews.AuditRecord{CapabilityID: cap.ID, Mutation: string(cap.Mutation), Profile: w.Profile, Targets: targets, ArgsRedacted: cli.RedactArgs(args), Result: "dry-run"}); err != nil {
+			fmt.Fprintf(stderr, "error: audit: %v\n", err)
+			return cli.ExitError
+		}
 		fmt.Fprintf(stdout, "dry-run: policy allowed %s (%d steps)\n", scenario.Name, len(scenario.Steps))
 		return cli.ExitOK
 	}
@@ -230,35 +233,51 @@ func runScenario(args []string, stdout, stderr io.Writer) int {
 	}
 	failed := false
 	var executed []Step
+	cleanupRan := false
+	runCleanups := func() error {
+		cleanupRan = true
+		var cleanupErr error
+		// Cleanup only the cleanup steps of steps that actually ran, in
+		// reverse order. Never re-execute the attack/mutation step itself.
+		for i := len(executed) - 1; i >= 0; i-- {
+			for j := len(executed[i].Cleanup) - 1; j >= 0; j-- {
+				if err := runCleanup(executed[i].Cleanup[j], *wsDir, *confirmed, stderr, record); err != nil {
+					cleanupErr = errors.Join(cleanupErr, err)
+				}
+			}
+		}
+		return cleanupErr
+	}
+	defer func() {
+		if cleanupRan {
+			return
+		}
+		if err := runCleanups(); err != nil {
+			fmt.Fprintf(stderr, "error: scenario cleanup failed: %v\n", err)
+			if code == cli.ExitOK {
+				code = cli.ExitError
+			}
+		}
+	}()
 	for _, step := range scenario.Steps {
-		code, out, _ := invokeStep(step, *wsDir, *confirmed, stderr)
+		stepCode, out, _ := invokeStep(step, *wsDir, *confirmed, stderr)
 		executed = append(executed, step)
-		ok := assertStep(step, code, out)
+		ok := assertStep(step, stepCode, out)
 		result := "ok"
 		if !ok {
 			result = "fail"
 		}
-		if err := record(step, code, result); err != nil {
+		if err := record(step, stepCode, result); err != nil {
 			fmt.Fprintf(stderr, "error: record step: %v\n", err)
 			return cli.ExitError
 		}
 		if !ok {
 			failed = true
-			fmt.Fprintf(stderr, "scenario step %q failed assertion (exit=%d)\n", step.Name, code)
+			fmt.Fprintf(stderr, "scenario step %q failed assertion (exit=%d)\n", step.Name, stepCode)
 			break
 		}
 	}
-	// Cleanup only the cleanup steps of steps that actually ran, in reverse
-	// order. Never re-execute the attack/mutation step itself.
-	var cleanupErr error
-	for i := len(executed) - 1; i >= 0; i-- {
-		for j := len(executed[i].Cleanup) - 1; j >= 0; j-- {
-			if err := runCleanup(executed[i].Cleanup[j], *wsDir, *confirmed, stderr, record); err != nil {
-				cleanupErr = errors.Join(cleanupErr, err)
-			}
-		}
-	}
-	if cleanupErr != nil {
+	if cleanupErr := runCleanups(); cleanupErr != nil {
 		fmt.Fprintf(stderr, "error: scenario cleanup failed: %v\n", cleanupErr)
 		return cli.ExitError
 	}

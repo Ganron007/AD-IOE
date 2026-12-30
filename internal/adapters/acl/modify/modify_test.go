@@ -36,6 +36,10 @@ func TestModifyDACLAddAndRemove(t *testing.T) {
 	if added == nil {
 		t.Fatalf("added ACE missing: %+v", sd.DACL)
 	}
+	// The ACL engine scopes DCSync to non-inherit-only ACEs on a domain NC.
+	added.ObjectType = "domain"
+	added.ObjectDN = "DC=lab,DC=local"
+	acl.ClassifyACE(added)
 	if !added.DCSync || added.ExtendedRightGUID != acl.GUIDReplicationGetChanges {
 		t.Errorf("added ACE not parsed as DCSync: %+v", *added)
 	}

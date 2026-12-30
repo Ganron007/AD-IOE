@@ -184,6 +184,9 @@ func Init(dir string, opts InitOptions) (*Workspace, error) {
 	} else {
 		return nil, fmt.Errorf("workspace: stat directory: %w", statErr)
 	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("workspace: secure directory permissions: %w", err)
+	}
 
 	for _, sub := range []string{"raw", "reports", "exports"} {
 		if err := os.MkdirAll(filepath.Join(dir, sub), 0o700); err != nil {

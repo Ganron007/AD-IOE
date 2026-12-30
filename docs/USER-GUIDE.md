@@ -148,7 +148,7 @@ no target I/O**. Live execution reauthorizes, resolves and pins endpoints.
 
 | Binary | Main commands | Notes |
 |---|---|---|
-| `adioe-ticketkit` | `inspect`, `convert`, `hash`, `gpp decrypt`, `decode` | Offline; avoid literal passwords in shell history; use environment expansion |
+| `adioe-ticketkit` | `inspect`, `convert`, `hash`, `gpp decrypt`, `decode` | Offline; secrets are read via `--stdin` or a hidden terminal prompt, never positional arguments |
 | `adioe-workspace` | `init`, `info`, `verify`, `report` | `report` takes the workspace path as its argument |
 
 ---

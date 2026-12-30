@@ -35,8 +35,8 @@ func TestWriteFileAtomicTightensExistingMode(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if dirInfo.Mode().Perm() != 0o700 {
-			t.Fatalf("dir mode=%o want 700", dirInfo.Mode().Perm())
+		if dirInfo.Mode().Perm() != 0o755 {
+			t.Fatalf("existing parent dir mode=%o want 755 preserved", dirInfo.Mode().Perm())
 		}
 	}
 	entries, err := os.ReadDir(filepath.Dir(path))
@@ -70,6 +70,25 @@ func TestOpenPrivateAppendTightensExistingMode(t *testing.T) {
 		}
 		if info.Mode().Perm() != 0o600 {
 			t.Fatalf("mode=%o want 600", info.Mode().Perm())
+		}
+	}
+}
+
+func TestMkdirPrivateTightensExplicitTarget(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := MkdirPrivate(dir); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o700 {
+			t.Fatalf("mode=%o want 700", info.Mode().Perm())
 		}
 	}
 }

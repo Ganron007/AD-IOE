@@ -34,7 +34,7 @@ func TestRelayOpsDryRunAndUsage(t *testing.T) {
 	ws := engagementWS(t)
 	base := []string{"-w", ws.Path(), "--authorized", "--dry-run"}
 	cases := [][]string{
-		{"poison", "--llmnr-ip", "127.0.0.1"},
+		{"poison", "--llmnr-addr", "127.0.0.1", "--llmnr-ip", "127.0.0.1", "--name", "printer"},
 		{"listen", "--listen", "127.0.0.1:0"},
 		{"relay", "--confirm", "--listen", "127.0.0.1:0", "--target", "127.0.0.1", "--action", "shares"},
 		{"relay", "--confirm", "--listen", "127.0.0.1:0", "--target", "127.0.0.1", "--action", "exec", "--command", "whoami"},
@@ -49,7 +49,12 @@ func TestRelayOpsDryRunAndUsage(t *testing.T) {
 	if code, _, _ := run(t, append([]string{"listen", "--listen", "127.0.0.1:0"}, "-w", ws.Path(), "--dry-run")...); code != cli.ExitPolicyDenied {
 		t.Fatalf("missing authorized exit=%d", code)
 	}
-	for _, args := range [][]string{{}, {"bad"}, {"poison"}, {"listen"}, {"relay"}, {"relay", "--listen", "127.0.0.1:0", "--target", "bad"}} {
+	for _, args := range [][]string{
+		{}, {"bad"}, {"poison"},
+		{"poison", "--llmnr-addr", "127.0.0.1", "--llmnr-ip", "127.0.0.1"},
+		{"poison", "--llmnr-ip", "127.0.0.1", "--name", "printer"},
+		{"listen"}, {"relay"}, {"relay", "--listen", "127.0.0.1:0", "--target", "bad"},
+	} {
 		if code, _, _ := run(t, args...); code != cli.ExitUsage {
 			t.Errorf("%v exit=%d want 2", args, code)
 		}

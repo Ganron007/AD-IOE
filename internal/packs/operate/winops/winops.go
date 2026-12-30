@@ -145,7 +145,7 @@ func runService(args []string, stdout, stderr io.Writer) int {
 		if perr != nil {
 			return "", nil, perr
 		}
-		opts := rpc.HostOpsOptions{Host: pinned.DialHost(), Port: *port, Domain: auth.Domain, User: auth.User, Password: auth.Password, Hashes: auth.Hashes}
+		opts := rpcOptionsFromAuth(auth, pinned.DialHost(), targetHost, *port)
 		var (
 			msg string
 			err error
@@ -209,7 +209,7 @@ func runTask(args []string, stdout, stderr io.Writer) int {
 		if perr != nil {
 			return "", nil, perr
 		}
-		opts := rpc.HostOpsOptions{Host: pinned.DialHost(), Port: *port, Domain: auth.Domain, User: auth.User, Password: auth.Password, Hashes: auth.Hashes}
+		opts := rpcOptionsFromAuth(auth, pinned.DialHost(), targetHost, *port)
 		var (
 			msg string
 			err error
@@ -274,7 +274,7 @@ func runExec(args []string, stdout, stderr io.Writer) int {
 		if perr != nil {
 			return "", nil, perr
 		}
-		opts := rpc.HostOpsOptions{Host: pinned.DialHost(), Port: *port, Domain: auth.Domain, User: auth.User, Password: auth.Password, Hashes: auth.Hashes}
+		opts := rpcOptionsFromAuth(auth, pinned.DialHost(), targetHost, *port)
 		var (
 			msg string
 			err error

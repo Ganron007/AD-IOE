@@ -160,6 +160,36 @@ func TestADCSRules(t *testing.T) {
 	if got := evalRule(t, "ADCS-002", []model.Entity{tpl("tmpl4", map[string]any{"any_purpose": false})}); len(got) != 0 {
 		t.Fatalf("ESC2 negative: got %d findings", len(got))
 	}
+
+	// Enrollment ACL data: admin-only enrollment must not fire ESC1/ESC2.
+	if got := evalRule(t, "ADCS-001", []model.Entity{tpl("tmpl-admin", map[string]any{
+		"enrollee_supplies_subject": true, "client_auth": true, "low_priv_enrollment": false,
+	})}); len(got) != 0 {
+		t.Fatalf("admin-only ESC1 template fired: %+v", got)
+	}
+	if got := evalRule(t, "ADCS-002", []model.Entity{tpl("tmpl-admin2", map[string]any{
+		"any_purpose": true, "low_priv_enrollment": false,
+	})}); len(got) != 0 {
+		t.Fatalf("admin-only ESC2 template fired: %+v", got)
+	}
+	// Manager approval or required RA signatures downgrade to Low, not High.
+	for _, tc := range []struct {
+		id   string
+		data map[string]any
+	}{
+		{"ADCS-001", map[string]any{"enrollee_supplies_subject": true, "client_auth": true, "low_priv_enrollment": true, "manager_approval": true}},
+		{"ADCS-001", map[string]any{"enrollee_supplies_subject": true, "client_auth": true, "low_priv_enrollment": true, "ra_signatures": uint32(1)}},
+		{"ADCS-002", map[string]any{"any_purpose": true, "low_priv_enrollment": true, "manager_approval": true}},
+		{"ADCS-002", map[string]any{"any_purpose": true, "low_priv_enrollment": true, "ra_signatures": uint32(2)}},
+	} {
+		got := evalRule(t, tc.id, []model.Entity{tpl("tmpl-gated", tc.data)})
+		if len(got) != 1 || got[0].Severity != model.SeverityLow {
+			t.Fatalf("%s gated finding = %+v, want 1 Low", tc.id, got)
+		}
+		if got[0].Details["gated"] != true {
+			t.Fatalf("%s gated detail missing: %+v", tc.id, got[0].Details)
+		}
+	}
 }
 
 func TestFindingRequiresEvidence(t *testing.T) {

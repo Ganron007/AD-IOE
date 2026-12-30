@@ -29,7 +29,10 @@ func TestPCAPClassicIngestAndEvents(t *testing.T) {
 	if err != nil || len(streams) != 1 || len(datagrams) != 0 {
 		t.Fatalf("Reassemble streams=%d datagrams=%d err=%v", len(streams), len(datagrams), err)
 	}
-	events := Analyze(streams, datagrams)
+	events, err := Analyze(streams, datagrams)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var smb2, ntlmAuth bool
 	for _, e := range events {
 		if e.Protocol == "smb2" && e.Type == "write" {
@@ -69,7 +72,10 @@ func TestDCERPCBindAnnotatesRequest(t *testing.T) {
 	binary.LittleEndian.PutUint16(req[20:22], 0)
 	binary.LittleEndian.PutUint16(req[22:24], 3)
 	streams := []Stream{{Key: "flow", Client: Endpoint{IP: "10.0.0.5", Port: 1}, Server: Endpoint{IP: "10.0.0.10", Port: 2}, ClientToServer: append(bind, req...), FirstSeen: time.Unix(1, 0)}}
-	events := Analyze(streams, nil)
+	events, err := Analyze(streams, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var request *Event
 	for i := range events {
 		if events[i].Protocol == "dcerpc" && events[i].Type == "request" {
@@ -144,6 +150,31 @@ func TestTCPReassemblyOutOfOrderAndRetransmit(t *testing.T) {
 	}
 }
 
+func TestSMB2NegotiateEventTypeAndSegmentTimestamp(t *testing.T) {
+	first := make([]byte, 64)
+	copy(first, []byte{0xfe, 'S', 'M', 'B'})
+	second := make([]byte, 64)
+	copy(second, []byte{0xfe, 'S', 'M', 'B'})
+	binary.LittleEndian.PutUint16(second[12:14], 9)
+	t1 := time.Unix(10, 0).UTC()
+	t2 := time.Unix(20, 0).UTC()
+	stream := Stream{
+		Key: "flow", Client: Endpoint{IP: "10.0.0.5", Port: 1}, Server: Endpoint{IP: "10.0.0.10", Port: 2},
+		ClientToServer: append(first, second...), FirstSeen: t1,
+		ClientToServerSegments: []StreamSegment{{Offset: 0, Length: 64, Timestamp: t1}, {Offset: 64, Length: 64, Timestamp: t2}},
+	}
+	events, err := Analyze([]Stream{stream}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 2 || events[0].Type != "negotiate" || events[1].Type != "write" {
+		t.Fatalf("events=%+v", events)
+	}
+	if !events[0].Timestamp.Equal(t1) || !events[1].Timestamp.Equal(t2) {
+		t.Fatalf("event timestamps=%v,%v want=%v,%v", events[0].Timestamp, events[1].Timestamp, t1, t2)
+	}
+}
+
 func TestLLMNREvent(t *testing.T) {
 	msg := llmnrmessage.NewMessage()
 	if err := msg.AddQuestion("printer.lab.local", llmnrmessageTypeA(), class.ClassIN); err != nil {
@@ -158,7 +189,10 @@ func TestLLMNREvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	events := Analyze(nil, datagrams)
+	events, err := Analyze(nil, datagrams)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(events) != 1 || events[0].Protocol != "llmnr" || events[0].Data["name"] != "printer.lab.local" {
 		t.Fatalf("events=%+v", events)
 	}

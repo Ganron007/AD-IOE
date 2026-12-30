@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Ganron007/AD-IOE/internal/cli"
@@ -60,6 +61,23 @@ func TestDecoyConfigAndDryRun(t *testing.T) {
 	}
 }
 
+func TestDecoyRequiresLLMNRBindAddressAndNames(t *testing.T) {
+	dir := t.TempDir()
+	for name, cfg := range map[string]string{
+		"missing bind": "server_name: DECOY\nllmnr:\n  enabled: true\n  spoof_ip: 127.0.0.1\n  names: [printer]\n",
+		"empty names":  "server_name: DECOY\nllmnr:\n  enabled: true\n  addr: 127.0.0.1\n  spoof_ip: 127.0.0.1\n  names: []\n",
+		"empty nbns":   "server_name: DECOY\nnbns:\n  enabled: true\n  addr: 127.0.0.1:137\n  spoof_ip: 127.0.0.1\n  names: []\n",
+	} {
+		path := filepath.Join(dir, strings.ReplaceAll(name, " ", "-")+".yaml")
+		if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if code, _, _ := run(t, "config", "validate", path); code != cli.ExitError {
+			t.Fatalf("%s config exit=%d want error", name, code)
+		}
+	}
+}
+
 func TestDecoyServeStartStop(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "decoy.yaml")
@@ -80,5 +98,28 @@ func TestDecoyServeStartStop(t *testing.T) {
 	}
 	if res, err := w.Verify(); err != nil || !res.OK {
 		t.Fatalf("verify: res=%+v err=%v", res, err)
+	}
+}
+
+func TestDecoyServeFailsClosedWhenAuditCannotBeWritten(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "decoy.yaml")
+	cfg := []byte("server_name: DECOY\ndomain_name: LAB\nsmb:\n  enabled: true\n  addr: 127.0.0.1:0\n  shares:\n    Public:\n      readme.txt: decoy\n")
+	if err := os.WriteFile(cfgPath, cfg, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ws := engagementWS(t)
+	if err := os.Remove(ws.AuditPath()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(ws.AuditPath(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	code, out, _ := run(t, "serve", "-w", ws.Path(), "--authorized", "--config", cfgPath, "--duration", "1ms")
+	if code != cli.ExitError {
+		t.Fatalf("serve exit=%d, want audit failure", code)
+	}
+	if bytes.Contains([]byte(out), []byte("listeners started")) {
+		t.Fatalf("listener start was reported despite audit failure: %q", out)
 	}
 }

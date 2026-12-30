@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/TheManticoreProject/winacl/rights"
 	"github.com/TheManticoreProject/winacl/securitydescriptor"
 )
 
@@ -36,7 +37,12 @@ func TestParseSDDLDCSyncAndExtendedRights(t *testing.T) {
 		t.Fatalf("dacl len = %d, want 5: %+v", len(sd.DACL), sd.DACL)
 	}
 	var foundDCSync, foundForce, foundGeneric, foundExtended bool
-	for _, a := range sd.DACL {
+	for i := range sd.DACL {
+		a := &sd.DACL[i]
+		// DCSync is scoped to a non-inherit-only ACE on a domain NC root.
+		a.ObjectType = "domain"
+		a.ObjectDN = "DC=lab,DC=local"
+		ClassifyACE(a)
 		if strings.EqualFold(a.ExtendedRightGUID, GUIDReplicationGetChanges) || strings.EqualFold(a.ExtendedRightGUID, GUIDReplicationGetChangesAll) {
 			if !a.DCSync {
 				t.Errorf("replication ACE not marked DCSync: %+v", a)
@@ -87,6 +93,11 @@ func TestParseSDDLDCSyncGuidsOnly(t *testing.T) {
 	}
 	if len(sd.DACL) != 3 {
 		t.Fatalf("dacl = %+v", sd.DACL)
+	}
+	for i := range sd.DACL {
+		sd.DACL[i].ObjectType = "domain"
+		sd.DACL[i].ObjectDN = "DC=lab,DC=local"
+		ClassifyACE(&sd.DACL[i])
 	}
 	if !sd.DACL[0].DCSync || !sd.DACL[1].DCSync {
 		t.Errorf("replication GUIDs should mark DCSync: %+v", sd.DACL[:2])
@@ -175,6 +186,100 @@ func TestGraphPaths(t *testing.T) {
 	}
 	if got := FindPaths(edges, "", "x"); got != nil {
 		t.Errorf("unexpected path for empty from: %+v", got)
+	}
+}
+
+func TestDCSyncRequiresDomainNCContextAndNotInheritOnly(t *testing.T) {
+	// GenericAll on a user/OU is not DCSync.
+	userACE := ACE{ObjectType: "user", ObjectDN: "CN=alice,OU=Users,DC=lab,DC=local", TrusteeSID: "S-1-5-21-1-2-3-1001", TypeValue: 0x00, Mask: rights.RIGHT_GENERIC_ALL}
+	ClassifyACE(&userACE)
+	if userACE.DCSync || !userACE.Dangerous {
+		t.Fatalf("user GenericAll DCSync=%v dangerous=%v, want false/true", userACE.DCSync, userACE.Dangerous)
+	}
+	// GenericAll on a domain NC root is DCSync unless inherit-only.
+	domainACE := ACE{ObjectType: "domain", ObjectDN: "DC=lab,DC=local", TrusteeSID: "S-1-5-21-1-2-3-1001", TypeValue: 0x00, Mask: rights.RIGHT_GENERIC_ALL}
+	ClassifyACE(&domainACE)
+	if !domainACE.DCSync {
+		t.Fatalf("domain GenericAll should be DCSync: %+v", domainACE)
+	}
+	inheritOnly := domainACE
+	inheritOnly.InheritOnly = true
+	ClassifyACE(&inheritOnly)
+	if inheritOnly.DCSync {
+		t.Fatalf("inherit-only GenericAll must not be DCSync: %+v", inheritOnly)
+	}
+	// Replication extended rights are DCSync only on domain NC roots.
+	replACE := ACE{ObjectType: "user", ObjectDN: "CN=alice,DC=lab,DC=local", TrusteeSID: "S-1-5-21-1-2-3-1001", TypeValue: 0x00, Mask: rights.RIGHT_DS_CONTROL_ACCESS, ExtendedRightGUID: GUIDReplicationGetChanges}
+	ClassifyACE(&replACE)
+	if replACE.DCSync {
+		t.Fatalf("replication right on non-domain object marked DCSync: %+v", replACE)
+	}
+	// DN-only domain NC context is accepted when no ObjectType is supplied.
+	dnOnly := ACE{ObjectDN: "DC=lab,DC=local", TrusteeSID: "S-1-5-21-1-2-3-1001", TypeValue: 0x00, Mask: rights.RIGHT_DS_CONTROL_ACCESS, ExtendedRightGUID: GUIDReplicationGetChangesAll}
+	ClassifyACE(&dnOnly)
+	if !dnOnly.DCSync {
+		t.Fatalf("domain NC DN replication right should be DCSync: %+v", dnOnly)
+	}
+}
+
+func TestWritePropertyGUIDClassification(t *testing.T) {
+	cases := []struct {
+		guid   string
+		reason string
+	}{
+		{GUIDDSKeyCredentialLink, "WriteKeyCredentialLink"},
+		{GUIDDSAllowedToActOnBehalfOfOtherIdentity, "WriteRBCD"},
+		{GUIDDSServicePrincipalName, "WriteSPN"},
+		{GUIDDSMember, "WriteMember"},
+		{GUIDDSUserAccountControl, "WriteUserAccountControl"},
+		{GUIDDSScriptPath, "WriteScriptPath"},
+	}
+	for _, tc := range cases {
+		a := ACE{TrusteeSID: "S-1-5-21-1-2-3-1001", TypeValue: 0x00, Mask: rights.RIGHT_DS_WRITE_PROPERTY, ExtendedRightGUID: tc.guid}
+		ClassifyACE(&a)
+		if !a.Dangerous || !strings.Contains(strings.Join(a.DangerousReasons, ","), tc.reason) {
+			t.Errorf("WriteProperty %s: dangerous=%v reasons=%v, want %s", tc.guid, a.Dangerous, a.DangerousReasons, tc.reason)
+		}
+	}
+	// A write-property ACE with an unknown property GUID is not promoted to a
+	// dangerous ACL abuse by itself.
+	unknown := ACE{TrusteeSID: "S-1-5-21-1-2-3-1001", TypeValue: 0x00, Mask: rights.RIGHT_DS_WRITE_PROPERTY, ExtendedRightGUID: "11111111-1111-1111-1111-111111111111"}
+	ClassifyACE(&unknown)
+	if unknown.Dangerous {
+		t.Fatalf("unknown WriteProperty GUID should not be dangerous: %+v", unknown)
+	}
+}
+
+func TestEffectiveRightsObjectTypeScopedDeny(t *testing.T) {
+	const dn = "CN=alice,DC=lab,DC=local"
+	const sid = "S-1-5-21-1-2-3-1001"
+	aces := []ACE{
+		{ObjectDN: dn, TrusteeSID: sid, TypeValue: 0x00, Mask: rights.RIGHT_DS_WRITE_PROPERTY, ExtendedRightGUID: GUIDDSKeyCredentialLink},
+		{ObjectDN: dn, TrusteeSID: sid, TypeValue: 0x01, Mask: rights.RIGHT_DS_WRITE_PROPERTY, ExtendedRightGUID: GUIDDSUserAccountControl},
+	}
+	got := EffectiveRightsForObject(aces, []string{sid}, dn)[dn]
+	if got&rights.RIGHT_DS_WRITE_PROPERTY == 0 {
+		t.Fatalf("property-scoped deny on unrelated GUID erased WriteProperty allow: %#x", got)
+	}
+	// Unscoped deny still wins over object-scoped allows.
+	aces = append(aces, ACE{ObjectDN: dn, TrusteeSID: sid, TypeValue: 0x01, Mask: rights.RIGHT_DS_WRITE_PROPERTY})
+	got = EffectiveRightsForObject(aces, []string{sid}, dn)[dn]
+	if got&rights.RIGHT_DS_WRITE_PROPERTY != 0 {
+		t.Fatalf("unscoped deny did not clear WriteProperty: %#x", got)
+	}
+}
+
+func TestFindPathsDiamondThroughSharedNode(t *testing.T) {
+	edges := []GraphEdge{
+		{From: "start", To: "a", Right: "GenericAll", Kind: "ace"},
+		{From: "start", To: "b", Right: "GenericAll", Kind: "ace"},
+		{From: "a", To: "c", Right: "GenericAll", Kind: "ace"},
+		{From: "b", To: "c", Right: "GenericAll", Kind: "ace"},
+		{From: "c", To: "goal", Right: "GenericAll", Kind: "ace"},
+	}
+	paths := FindPaths(edges, "start", "goal")
+	if len(paths) != 2 {
+		t.Fatalf("diamond paths = %d, want 2: %+v", len(paths), paths)
 	}
 }
 

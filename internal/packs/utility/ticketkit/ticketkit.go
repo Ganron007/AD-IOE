@@ -7,8 +7,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"strings"
+
+	"golang.org/x/term"
 
 	kerberos "github.com/Ganron007/AD-IOE/internal/adapters/kerberos/ticket"
 	"github.com/Ganron007/AD-IOE/internal/adapters/winutil"
@@ -51,15 +54,46 @@ func usage(w io.Writer) {
 Usage:
   adioe-ticketkit inspect [--json] <file.ccache|file.kirbi|file.keytab>
   adioe-ticketkit convert [--out <file>] <file.ccache|file.kirbi>   (TGT conversion)
-  adioe-ticketkit hash [--type nt|lm|dcc|dcc2] [--user <name>] [--rounds <n>] <password>
-  adioe-ticketkit gpp decrypt <cpassword>
+  adioe-ticketkit hash [--type nt|lm|dcc|dcc2] [--user <name>] [--rounds <n>] [--stdin]
+  adioe-ticketkit gpp decrypt [--stdin]
   adioe-ticketkit decode [--table ntstatus|hresult|win32] [--json] <code>
   adioe-ticketkit decode spn [--json] <service/host[:port]>
   adioe-ticketkit decode guid [--json] <uuid>
   adioe-ticketkit version
 
+Secrets are read from stdin or an interactive terminal, never positional arguments.
 Exit codes: 0 ok, 1 error, 2 usage.
 `)
+}
+
+var (
+	secretStdin        io.Reader = os.Stdin
+	isSecretTerminal             = func() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
+	readSecretTerminal           = func() ([]byte, error) { return term.ReadPassword(int(os.Stdin.Fd())) }
+	maxSecretInput               = 1024 * 1024
+)
+
+func readSecretInput(useStdin bool, prompt string, stderr io.Writer) (string, error) {
+	if useStdin {
+		data, err := io.ReadAll(io.LimitReader(secretStdin, int64(maxSecretInput)+1))
+		if err != nil {
+			return "", fmt.Errorf("read secret from stdin: %w", err)
+		}
+		if len(data) > maxSecretInput {
+			return "", fmt.Errorf("secret input exceeds %d bytes", maxSecretInput)
+		}
+		return strings.TrimRight(string(data), "\r\n"), nil
+	}
+	if !isSecretTerminal() {
+		return "", fmt.Errorf("secret input requires --stdin or an interactive terminal")
+	}
+	fmt.Fprint(stderr, prompt)
+	secret, err := readSecretTerminal()
+	fmt.Fprintln(stderr)
+	if err != nil {
+		return "", fmt.Errorf("read secret from terminal: %w", err)
+	}
+	return string(secret), nil
 }
 
 func newFlagSet(name, usageLine string, stderr io.Writer) *flag.FlagSet {
@@ -176,52 +210,72 @@ func runConvert(args []string, stdout, stderr io.Writer) int {
 }
 
 func runHash(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSet("hash", "usage: adioe-ticketkit hash [--type nt|lm|dcc|dcc2] [--user <name>] [--rounds <n>] <password>", stderr)
+	fs := newFlagSet("hash", "usage: adioe-ticketkit hash [--type nt|lm|dcc|dcc2] [--user <name>] [--rounds <n>] [--stdin]", stderr)
 	hashType := fs.String("type", "nt", "hash type: nt, lm, dcc, dcc2")
 	user := fs.String("user", "", "username (required for dcc/dcc2)")
 	rounds := fs.Int("rounds", 10240, "PBKDF2 rounds for dcc2")
+	stdin := fs.Bool("stdin", false, "read the password from stdin")
 	if err := cli.ParseInterspersed(fs, args); err != nil {
 		return cli.ExitUsage
 	}
-	if fs.NArg() != 1 {
-		fmt.Fprintln(stderr, "error: exactly one password argument is required")
+	if fs.NArg() != 0 {
+		fmt.Fprintln(stderr, "error: positional secrets are not accepted; use --stdin or an interactive terminal")
 		return cli.ExitUsage
 	}
-	password := fs.Arg(0)
-	switch strings.ToLower(strings.TrimSpace(*hashType)) {
+	kind := strings.ToLower(strings.TrimSpace(*hashType))
+	switch kind {
+	case "nt", "lm":
+	case "dcc", "dcc2":
+		if strings.TrimSpace(*user) == "" {
+			fmt.Fprintf(stderr, "error: --user is required for %s\n", kind)
+			return cli.ExitUsage
+		}
+		if kind == "dcc2" && (*rounds <= 0 || *rounds > 1_000_000) {
+			fmt.Fprintln(stderr, "error: --rounds must be between 1 and 1000000")
+			return cli.ExitUsage
+		}
+	default:
+		fmt.Fprintf(stderr, "error: invalid --type %q (valid: nt, lm, dcc, dcc2)\n", *hashType)
+		return cli.ExitUsage
+	}
+	password, err := readSecretInput(*stdin, "Password: ", stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return cli.ExitUsage
+	}
+	switch kind {
 	case "nt":
 		fmt.Fprintln(stdout, kerberos.HashNTHex(password))
 	case "lm":
 		fmt.Fprintln(stdout, kerberos.HashLMHex(password))
 	case "dcc":
-		if strings.TrimSpace(*user) == "" {
-			fmt.Fprintln(stderr, "error: --user is required for dcc")
-			return cli.ExitUsage
-		}
 		fmt.Fprintln(stdout, kerberos.HashDCCHex(*user, password))
 	case "dcc2":
-		if strings.TrimSpace(*user) == "" {
-			fmt.Fprintln(stderr, "error: --user is required for dcc2")
-			return cli.ExitUsage
-		}
 		fmt.Fprintln(stdout, kerberos.HashDCC2Hashcat(*user, password, *rounds))
-	default:
-		fmt.Fprintf(stderr, "error: invalid --type %q (valid: nt, lm, dcc, dcc2)\n", *hashType)
-		return cli.ExitUsage
 	}
 	return cli.ExitOK
 }
 
 func runGPP(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] != "decrypt" {
-		fmt.Fprintln(stderr, "usage: adioe-ticketkit gpp decrypt <cpassword>")
+		fmt.Fprintln(stderr, "usage: adioe-ticketkit gpp decrypt [--stdin]")
 		return cli.ExitUsage
 	}
-	if len(args) != 2 {
-		fmt.Fprintln(stderr, "error: exactly one cpassword argument is required")
+	fs := newFlagSet("gpp decrypt", "usage: adioe-ticketkit gpp decrypt [--stdin]", stderr)
+	stdin := fs.Bool("stdin", false, "read the cpassword from stdin")
+	if err := cli.ParseInterspersed(fs, args[1:]); err != nil {
 		return cli.ExitUsage
 	}
-	plain, err := kerberos.GPPDecrypt(args[1])
+	if fs.NArg() != 0 {
+		fmt.Fprintln(stderr, "error: positional secrets are not accepted; use --stdin or an interactive terminal")
+		return cli.ExitUsage
+	}
+	cpassword, err := readSecretInput(*stdin, "cpassword: ", stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return cli.ExitUsage
+	}
+	plain, err := kerberos.GPPDecrypt(cpassword)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return cli.ExitError

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -80,6 +81,26 @@ func TestInitNonEmptyDirFails(t *testing.T) {
 	}
 	if _, err := Init(dir, InitOptions{}); err == nil {
 		t.Fatal("Init must fail on a non-empty directory")
+	}
+}
+
+func TestInitTightensExistingEmptyDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX mode bits are not enforced on Windows")
+	}
+	dir := filepath.Join(t.TempDir(), "existing.adioe")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Init(dir, InitOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o700 {
+		t.Fatalf("workspace root mode=%o want 700", info.Mode().Perm())
 	}
 }
 

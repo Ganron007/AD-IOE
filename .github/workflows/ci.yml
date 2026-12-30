@@ -36,5 +36,14 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: Race-test concurrency-sensitive core and workspace packages
-        run: go test -race -count=1 ./internal/core/... ./internal/packs/operate/internal/oprun
+      - name: Race-test concurrent core, CLI, listener, relay and adapter packages
+        run: >-
+          go test -race -count=1
+          ./internal/core/...
+          ./internal/cli
+          ./internal/packs/operate/internal/oprun
+          ./internal/packs/operate/relayops
+          ./internal/packs/emulate/...
+          ./internal/adapters/smb
+          ./internal/adapters/naming
+          ./internal/adapters/capture

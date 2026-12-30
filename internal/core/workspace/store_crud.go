@@ -373,9 +373,11 @@ func (s *Store) TimelineEvents() ([]model.TimelineEvent, error) {
 		if err := rows.Scan(&ts, &e.Source, &e.EntityType, &e.EntityKey, &e.Summary, &artifactID, &locator); err != nil {
 			return nil, fmt.Errorf("store: scan timeline event: %w", err)
 		}
-		if t, err := time.Parse(time.RFC3339Nano, ts); err == nil {
-			e.Timestamp = t
+		t, err := time.Parse(time.RFC3339Nano, ts)
+		if err != nil {
+			return nil, fmt.Errorf("store: invalid timeline timestamp %q: %w", ts, err)
 		}
+		e.Timestamp = t
 		if artifactID != "" || locator != "" {
 			e.Evidence = &model.EvidenceRef{ArtifactID: artifactID, Locator: locator}
 		}
@@ -440,15 +442,27 @@ func (s *Store) EntitiesBySnapshot(snapshotID string) ([]model.Entity, error) {
 			return nil, fmt.Errorf("store: scan entity: %w", err)
 		}
 		if dataJSON != "" && dataJSON != "{}" {
-			_ = json.Unmarshal([]byte(dataJSON), &e.Data)
+			if err := json.Unmarshal([]byte(dataJSON), &e.Data); err != nil {
+				return nil, fmt.Errorf("store: decode entity data: %w", err)
+			}
 		}
 		if evidenceJSON != "" && evidenceJSON != "[]" {
-			_ = json.Unmarshal([]byte(evidenceJSON), &e.EvidenceRefs)
+			if err := json.Unmarshal([]byte(evidenceJSON), &e.EvidenceRefs); err != nil {
+				return nil, fmt.Errorf("store: decode entity evidence: %w", err)
+			}
 		}
-		if t, err := time.Parse(time.RFC3339Nano, firstSeen); err == nil {
+		if firstSeen != "" {
+			t, err := time.Parse(time.RFC3339Nano, firstSeen)
+			if err != nil {
+				return nil, fmt.Errorf("store: invalid entity first_seen %q: %w", firstSeen, err)
+			}
 			e.FirstSeen = t
 		}
-		if t, err := time.Parse(time.RFC3339Nano, lastSeen); err == nil {
+		if lastSeen != "" {
+			t, err := time.Parse(time.RFC3339Nano, lastSeen)
+			if err != nil {
+				return nil, fmt.Errorf("store: invalid entity last_seen %q: %w", lastSeen, err)
+			}
 			e.LastSeen = t
 		}
 		out = append(out, e)

@@ -13,6 +13,7 @@ import (
 	"github.com/TheManticoreProject/Manticore/windows/credentials"
 	"github.com/TheManticoreProject/Manticore/windows/fileflags"
 
+	adkerb "github.com/Ganron007/AD-IOE/internal/adapters/kerberos"
 	"github.com/Ganron007/AD-IOE/internal/core/fsutil"
 )
 
@@ -51,6 +52,17 @@ type Credentials struct {
 	User     string
 	Password string
 	Hashes   string
+
+	Kerberos   bool
+	KDC        string
+	Realm      string
+	CCache     string
+	Kirbi      string
+	Keytab     string
+	AESKey     string
+	SPN        string
+	ServerName string
+	RealmKDCs  map[string]string
 }
 
 func (c Credentials) build() (*credentials.Credentials, error) {
@@ -59,6 +71,28 @@ func (c Credentials) build() (*credentials.Credentials, error) {
 		return nil, fmt.Errorf("smb: credentials: %w", err)
 	}
 	return creds, nil
+}
+
+func (c Credentials) kerberosOptions(host string) adkerb.ClientOptions {
+	realm := strings.ToUpper(strings.TrimSpace(c.Realm))
+	if realm == "" {
+		realm = strings.ToUpper(strings.TrimSpace(c.Domain))
+	}
+	kdc := strings.TrimSpace(c.KDC)
+	if kdc == "" {
+		if strings.TrimSpace(c.ServerName) != "" {
+			kdc = strings.TrimSpace(c.ServerName)
+		} else {
+			kdc = host
+		}
+	}
+	return adkerb.ClientOptions{
+		Username: c.User, Realm: realm, KDC: kdc,
+		Password: c.Password, NTHashHex: c.Hashes, AESKeyHex: c.AESKey,
+		KeytabPath: c.Keytab, CCachePath: c.CCache, KirbiPath: c.Kirbi,
+		RealmKDCs:   c.RealmKDCs,
+		KDCResolver: adkerb.PinnedKDCResolver(realm, kdc, c.RealmKDCs),
+	}
 }
 
 // Share is one SMB share summary.
@@ -75,6 +109,22 @@ func dialAuthed(host string, port int, creds Credentials, timeout time.Duration)
 	c, err := smbclient.Dial(host, port, smbclient.Options{DialTimeout: timeout})
 	if err != nil {
 		return nil, fmt.Errorf("smb: %w", err)
+	}
+	if creds.Kerberos {
+		kc, kerr := adkerb.BuildClient(creds.kerberosOptions(host))
+		if kerr != nil {
+			_ = c.Disconnect()
+			return nil, fmt.Errorf("smb: kerberos: %w", kerr)
+		}
+		spn := strings.TrimSpace(creds.SPN)
+		if spn == "" && strings.TrimSpace(creds.ServerName) != "" {
+			spn = "cifs/" + strings.TrimSpace(creds.ServerName)
+		}
+		if err := c.LoginKerberosWithClient(kc, spn); err != nil {
+			_ = c.Disconnect()
+			return nil, fmt.Errorf("smb: kerberos login: %w", err)
+		}
+		return c, nil
 	}
 	cr, err := creds.build()
 	if err != nil {

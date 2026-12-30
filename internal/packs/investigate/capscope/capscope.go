@@ -136,7 +136,10 @@ func runIngest(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "error: save snapshot: %v\n", err)
 		return cli.ExitError
 	}
-	_, _ = w.AppendAudit(corews.AuditRecord{CapabilityID: "investigate.capscope.pcap.ingest", Mutation: string(model.MutationRead), Profile: w.Profile, ArgsRedacted: cli.RedactArgs(args), Result: "ok", Artifacts: []string{artifact.ArtifactID}})
+	if _, err := w.AppendAudit(corews.AuditRecord{CapabilityID: "investigate.capscope.pcap.ingest", Mutation: string(model.MutationRead), Profile: w.Profile, ArgsRedacted: cli.RedactArgs(args), Result: "ok", Artifacts: []string{artifact.ArtifactID}}); err != nil {
+		fmt.Fprintf(stderr, "error: audit: %v\n", err)
+		return cli.ExitError
+	}
 	summary := struct {
 		SnapshotID string `json:"snapshot_id"`
 		Streams    int    `json:"streams"`
@@ -166,20 +169,7 @@ func saveSnapshot(w *corews.Workspace, snapID string, entities []model.Entity, n
 		return nil, err
 	}
 	defer store.Close()
-	if err := store.InsertSnapshot(model.Snapshot{ID: snapID, Kind: "pcap", TakenAt: now}); err != nil {
-		return nil, err
-	}
-	for _, e := range entities {
-		if err := store.InsertEntity(e); err != nil {
-			return nil, err
-		}
-	}
-	for _, f := range findings {
-		if _, err := store.InsertFinding(f); err != nil {
-			return nil, err
-		}
-	}
-	return findings, nil
+	return findings, store.SaveSnapshot(model.Snapshot{ID: snapID, Kind: "pcap", TakenAt: now}, entities, findings)
 }
 
 func loadLatest(dir string) ([]model.Entity, error) {

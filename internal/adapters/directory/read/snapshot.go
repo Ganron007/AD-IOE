@@ -238,8 +238,7 @@ func EntitiesFromEntries(entries []*gldap.Entry, opts SnapshotOptions) ([]model.
 						if a.TrusteeName == "" {
 							a.TrusteeName = sidNames[a.TrusteeSID]
 						}
-						a.Rights = acl.RightNames(a.Mask)
-						a.ExtendedRightName = acl.ExtendedRightName(a.ExtendedRightGUID)
+						acl.ClassifyACE(&a)
 						allACEs = append(allACEs, a)
 						if objectType == "domain" && a.DCSync && acl.ACEIsAllow(a.TypeValue) && !a.InheritOnly {
 							name := a.TrusteeName

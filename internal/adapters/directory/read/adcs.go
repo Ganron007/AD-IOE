@@ -20,6 +20,7 @@ const (
 
 	// Template flags used by the ESC rules.
 	templateFlagEnrolleeSuppliesSubject = 0x00000001
+	templateFlagPendAllRequests         = 0x00000002 // CT_FLAG_PEND_ALL_REQUESTS (manager approval)
 	templateFlagNoSecurityExtension     = 0x00080000
 	caEditFlagSubjectAltName2           = 0x00040000
 )
@@ -311,6 +312,10 @@ func ADCSInventoryFromEntries(templateEntries, caEntries, containerEntries []*gl
 		if v, ok := parseUint32Attr(e.GetAttributeValue("msPKI-Enrollment-Flag")); ok {
 			data["enrollment_flag"] = v
 			data["no_security_extension"] = v&templateFlagNoSecurityExtension != 0
+			data["manager_approval"] = v&templateFlagPendAllRequests != 0
+		}
+		if v, ok := parseUint32Attr(e.GetAttributeValue("msPKI-RA-Signature")); ok {
+			data["ra_signatures"] = v
 		}
 		if v, ok := parseUint32Attr(e.GetAttributeValue("flags")); ok {
 			data["flags"] = v

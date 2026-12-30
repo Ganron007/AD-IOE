@@ -31,7 +31,7 @@ type Endpoint struct {
 // live network calls; the original Host may resolve differently later.
 func (e Endpoint) DialHost() string {
 	if e.Addr.IsValid() {
-		return e.Addr.Unmap().String()
+		return normalizeAddr(e.Addr).String()
 	}
 	return strings.Trim(strings.TrimSpace(e.Host), "[]")
 }
@@ -44,6 +44,38 @@ func (e Endpoint) DialAddress() string {
 		return e.DialHost()
 	}
 	return net.JoinHostPort(e.DialHost(), strconv.Itoa(port))
+}
+
+// AuthorizePort revalidates a dynamically selected port for an endpoint that
+// was already approved by Gate.Authorize. It performs no DNS or target I/O;
+// it reapplies workspace port restrictions and exclusions to the approved
+// host/address and returns the endpoint with the new port.
+func (g *Gate) AuthorizePort(ws *workspace.Workspace, approved Endpoint, port int) (Endpoint, error) {
+	if ws == nil {
+		return Endpoint{}, deny("workspace is required")
+	}
+	if strings.TrimSpace(approved.Host) == "" {
+		return Endpoint{}, deny("approved target host is required")
+	}
+	if port < 1 || port > 65535 {
+		return Endpoint{}, deny("target port %d is outside 1-65535", port)
+	}
+	if ws.Scope.IsEmpty() {
+		return Endpoint{}, deny("workspace scope is empty")
+	}
+	if err := checkPort(ws.Scope, approved.DialHost(), port); err != nil {
+		return Endpoint{}, err
+	}
+	for _, target := range []string{approved.Host, approved.DialHost()} {
+		if matchesAnyPattern(ws.Scope.ExcludeHosts, target) {
+			return Endpoint{}, deny("target %q is excluded by workspace scope", target)
+		}
+	}
+	if approved.Addr.IsValid() && matchesAnyPattern(ws.Scope.ExcludeHosts, normalizeAddr(approved.Addr).String()) {
+		return Endpoint{}, deny("resolved address %s is excluded by workspace scope", normalizeAddr(approved.Addr))
+	}
+	approved.Port = port
+	return approved, nil
 }
 
 // Decision is the result of an authorized policy request. Endpoints contains
@@ -107,8 +139,7 @@ func (g *Gate) endpointAddresses(host string, resolve bool) ([]netip.Addr, bool,
 	if host == "" {
 		return nil, false, deny("empty target is not allowed")
 	}
-	if addr, err := netip.ParseAddr(host); err == nil {
-		addr = addr.Unmap()
+	if addr, ok := parseScopedAddr(host); ok {
 		return []netip.Addr{addr}, addr.IsLoopback(), nil
 	}
 	if !resolve {
@@ -128,7 +159,7 @@ func (g *Gate) endpointAddresses(host string, resolve bool) ([]netip.Addr, bool,
 		if !ok {
 			continue
 		}
-		addr = addr.Unmap()
+		addr = normalizeAddr(addr)
 		if seen[addr] {
 			continue
 		}

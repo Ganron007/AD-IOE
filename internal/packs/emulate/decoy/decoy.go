@@ -10,12 +10,9 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/signal"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
-	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -46,6 +43,7 @@ type Config struct {
 	} `yaml:"smb"`
 	LLMNR struct {
 		Enabled bool     `yaml:"enabled"`
+		Addr    string   `yaml:"addr"`
 		SpoofIP string   `yaml:"spoof_ip"`
 		Names   []string `yaml:"names"`
 	} `yaml:"llmnr"`
@@ -128,8 +126,16 @@ func (c Config) Validate() error {
 	if c.SMB.Enabled && strings.TrimSpace(c.SMB.Addr) == "" {
 		return fmt.Errorf("smb.addr is required")
 	}
-	if c.LLMNR.Enabled && net.ParseIP(c.LLMNR.SpoofIP) == nil {
-		return fmt.Errorf("llmnr.spoof_ip must be an IP address")
+	if c.LLMNR.Enabled {
+		if ip := net.ParseIP(c.LLMNR.Addr); ip == nil || ip.To4() == nil {
+			return fmt.Errorf("llmnr.addr must be a local IPv4 bind address")
+		}
+		if ip := net.ParseIP(c.LLMNR.SpoofIP); ip == nil || ip.To4() == nil {
+			return fmt.Errorf("llmnr.spoof_ip must be an IPv4 address")
+		}
+		if len(naming.NormalizeNames(c.LLMNR.Names)) == 0 {
+			return fmt.Errorf("llmnr.names must contain at least one name")
+		}
 	}
 	if c.NBNS.Enabled {
 		if strings.TrimSpace(c.NBNS.Addr) == "" {
@@ -137,6 +143,9 @@ func (c Config) Validate() error {
 		}
 		if ip := net.ParseIP(c.NBNS.SpoofIP); ip == nil || ip.To4() == nil {
 			return fmt.Errorf("nbns.spoof_ip must be an IPv4 address")
+		}
+		if len(naming.NormalizeNames(c.NBNS.Names)) == 0 {
+			return fmt.Errorf("nbns.names must contain at least one name")
 		}
 	}
 	for _, svc := range c.RPCServices {
@@ -167,7 +176,7 @@ func runConfigValidate(args []string, stdout, stderr io.Writer) int {
 	return cli.ExitOK
 }
 
-func runServe(args []string, stdout, stderr io.Writer) int {
+func runServe(args []string, stdout, stderr io.Writer) (code int) {
 	fs := newFlagSet("serve", "usage: adioe-decoy serve -w <workspace> --authorized --config <file> [--duration <duration>] [--dry-run]", stderr)
 	wsDir := fs.String("workspace", "", "engagement workspace")
 	fs.StringVar(wsDir, "w", "", "engagement workspace (alias)")
@@ -210,29 +219,47 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		}
 		return cli.ExitError
 	}
-	smbAddr, llmnrSpoof, nbnsAddr, nbnsSpoof := cfg.SMB.Addr, cfg.LLMNR.SpoofIP, cfg.NBNS.Addr, cfg.NBNS.SpoofIP
+	smbAddr, llmnrAddr, llmnrSpoof, nbnsAddr, nbnsSpoof := cfg.SMB.Addr, cfg.LLMNR.Addr, cfg.LLMNR.SpoofIP, cfg.NBNS.Addr, cfg.NBNS.SpoofIP
 	if !*dryRun {
 		if addr, ok := approvedListenAddr(decision.Endpoints, smbAddr, 445); ok {
 			smbAddr = addr
 		}
-		if host, ok := approvedHost(decision.Endpoints, llmnrSpoof); ok {
-			llmnrSpoof = host
+		if host, ok := approvedHost(decision.Endpoints, llmnrAddr); ok {
+			llmnrAddr = host
 		}
 		if addr, ok := approvedListenAddr(decision.Endpoints, nbnsAddr, 137); ok {
 			nbnsAddr = addr
 		}
-		if host, ok := approvedHost(decision.Endpoints, nbnsSpoof); ok {
-			nbnsSpoof = host
-		}
 	}
-	audit := func(result string) {
-		_, _ = w.AppendAudit(corews.AuditRecord{CapabilityID: cap.ID, Mutation: string(cap.Mutation), Profile: w.Profile, Targets: []string{target}, ArgsRedacted: cli.RedactArgs(args), Result: result})
+	authRef := ""
+	if w.Authorization != nil {
+		authRef = w.Authorization.Reference
+	}
+	audit := func(result string) error {
+		_, err := w.AppendAudit(corews.AuditRecord{CapabilityID: cap.ID, Mutation: string(cap.Mutation), Profile: w.Profile, Targets: []string{target}, ArgsRedacted: cli.RedactArgs(args), AuthorizationRef: authRef, Result: result})
+		return err
 	}
 	if *dryRun {
-		audit("dry-run")
+		if err := audit("dry-run"); err != nil {
+			fmt.Fprintf(stderr, "error: audit: %v\n", err)
+			return cli.ExitError
+		}
 		fmt.Fprintln(stdout, "dry-run: policy allowed emulate.decoy.serve")
 		return cli.ExitOK
 	}
+	if err := audit("started"); err != nil {
+		fmt.Fprintf(stderr, "error: audit: %v\n", err)
+		return cli.ExitError
+	}
+	finalResult := "error"
+	defer func() {
+		if err := audit(finalResult); err != nil {
+			fmt.Fprintf(stderr, "error: audit: %v\n", err)
+			if code == cli.ExitOK {
+				code = cli.ExitError
+			}
+		}
+	}()
 	var file *os.File
 	if cfg.Output != "" {
 		file, err = fsutil.OpenPrivateAppend(cfg.Output)
@@ -243,11 +270,23 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		defer file.Close()
 	}
 	var mu sync.Mutex
+	var auditMu sync.Mutex
+	droppedAudit := 0
+	var lastAuditErr error
 	writeEvent := func(event any) {
 		mu.Lock()
 		defer mu.Unlock()
 		if file != nil {
 			_ = json.NewEncoder(file).Encode(event)
+		}
+	}
+	recordAudit := func(rec corews.AuditRecord) {
+		if _, err := w.AppendAudit(rec); err != nil {
+			auditMu.Lock()
+			droppedAudit++
+			lastAuditErr = err
+			fmt.Fprintf(stderr, "error: audit write failed: %v\n", err)
+			auditMu.Unlock()
 		}
 	}
 	var sensor *smb.Sensor
@@ -263,7 +302,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 			}(),
 			OnCredential: func(c smb.CredentialView) {
 				writeEvent(map[string]any{"type": "ntlm_capture", "credential": c})
-				_, _ = w.AppendAudit(corews.AuditRecord{CapabilityID: "emulate.decoy.ntlm_capture", Mutation: string(model.MutationRead), Profile: w.Profile, Targets: []string{c.RemoteAddr}, Result: "captured " + c.Domain + "\\" + c.Username})
+				recordAudit(corews.AuditRecord{CapabilityID: "emulate.decoy.ntlm_capture", Mutation: string(model.MutationRead), Profile: w.Profile, Targets: []string{c.RemoteAddr}, Result: "captured " + c.Domain + "\\" + c.Username})
 			},
 		})
 		if err != nil {
@@ -274,7 +313,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	}
 	var listeners []*naming.Listener
 	if cfg.LLMNR.Enabled {
-		l, err := naming.StartLLMNR(net.ParseIP(llmnrSpoof), naming.NormalizeNames(cfg.LLMNR.Names), func(e naming.NameEvent) { writeEvent(e) })
+		l, err := naming.StartLLMNR(net.ParseIP(llmnrSpoof), net.ParseIP(llmnrAddr), naming.NormalizeNames(cfg.LLMNR.Names), func(e naming.NameEvent) { writeEvent(e) })
 		if err != nil {
 			fmt.Fprintf(stderr, "error: start LLMNR: %v\n", err)
 			return cli.ExitError
@@ -291,16 +330,21 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		listeners = append(listeners, l)
 		defer l.Close()
 	}
-	audit("started")
 	fmt.Fprintf(stdout, "decoy listeners started on %s\n", target)
-	if *duration > 0 {
-		time.Sleep(*duration)
-	} else {
-		sig := make(chan os.Signal, 1)
-		signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
-		<-sig
+	cli.WaitDuration(*duration)
+	auditMu.Lock()
+	auditDropped := droppedAudit
+	auditErr := lastAuditErr
+	auditMu.Unlock()
+	finalResult = "stopped"
+	if auditDropped > 0 {
+		finalResult = fmt.Sprintf("stopped (audit_errors=%d)", auditDropped)
+		fmt.Fprintf(stdout, "decoy listeners stopped (audit_errors=%d)\n", auditDropped)
+		if auditErr != nil {
+			fmt.Fprintf(stderr, "error: audit: %v\n", auditErr)
+		}
+		return cli.ExitError
 	}
-	audit("stopped")
 	fmt.Fprintln(stdout, "decoy listeners stopped")
 	return cli.ExitOK
 }
@@ -363,11 +407,10 @@ func listenerEndpoints(cfg Config) []policy.Endpoint {
 		addAddr(cfg.SMB.Addr, 445)
 	}
 	if cfg.LLMNR.Enabled {
-		out = append(out, policy.Endpoint{Host: cfg.LLMNR.SpoofIP, Port: 5355})
+		out = append(out, policy.Endpoint{Host: cfg.LLMNR.Addr, Port: 5355})
 	}
 	if cfg.NBNS.Enabled {
 		addAddr(cfg.NBNS.Addr, 137)
-		out = append(out, policy.Endpoint{Host: cfg.NBNS.SpoofIP, Port: 137})
 	}
 	return out
 }

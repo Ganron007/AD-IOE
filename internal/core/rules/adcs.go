@@ -25,12 +25,27 @@ func ADCSRules() []Rule {
 					if !ens || !(clientAuth || anyPurpose) {
 						continue
 					}
-					hits = append(hits, Hit{Subject: e, Details: map[string]any{
+					emit, gated, lowPriv, managerApproval, raSignatures := adcsTemplateEnrollmentGate(e)
+					if !emit {
+						continue
+					}
+					details := map[string]any{
 						"name":                      templateName(e),
 						"enrollee_supplies_subject": true,
 						"client_auth":               clientAuth,
 						"any_purpose":               anyPurpose,
-					}})
+						"manager_approval":          managerApproval,
+						"ra_signatures":             raSignatures,
+					}
+					if lp, ok := boolField(e, "low_priv_enrollment"); ok {
+						details["low_priv_enrollment"] = lp && lowPriv
+					}
+					hit := Hit{Subject: e, Details: details}
+					if gated {
+						hit.Severity = model.SeverityLow
+						details["gated"] = true
+					}
+					hits = append(hits, hit)
 				}
 				return hits
 			},
@@ -64,9 +79,28 @@ func ADCSRules() []Rule {
 			Check: func(ctx Context) []Hit {
 				var hits []Hit
 				for _, e := range entitiesOfType(ctx, "certificate_template") {
-					if v, _ := boolField(e, "any_purpose"); v {
-						hits = append(hits, Hit{Subject: e, Details: map[string]any{"name": templateName(e)}})
+					if v, _ := boolField(e, "any_purpose"); !v {
+						continue
 					}
+					emit, gated, lowPriv, managerApproval, raSignatures := adcsTemplateEnrollmentGate(e)
+					if !emit {
+						continue
+					}
+					details := map[string]any{
+						"name":             templateName(e),
+						"any_purpose":      true,
+						"manager_approval": managerApproval,
+						"ra_signatures":    raSignatures,
+					}
+					if lp, ok := boolField(e, "low_priv_enrollment"); ok {
+						details["low_priv_enrollment"] = lp && lowPriv
+					}
+					hit := Hit{Subject: e, Details: details}
+					if gated {
+						hit.Severity = model.SeverityLow
+						details["gated"] = true
+					}
+					hits = append(hits, hit)
 				}
 				return hits
 			},
@@ -263,6 +297,24 @@ func ADCSRules() []Rule {
 			},
 		}),
 	}
+}
+
+// adcsTemplateEnrollmentGate decides whether an ESC1/ESC2 template finding is
+// actionable. Enrollment ACL data (low_priv_enrollment) is honored only when
+// present; explicit false means enrollment is restricted to privileged or
+// gated principals and no hit is emitted. Manager approval or required RA
+// signatures downgrade the finding to low severity rather than High.
+func adcsTemplateEnrollmentGate(e model.Entity) (emit, gated, lowPriv bool, managerApproval bool, raSignatures int64) {
+	if lp, ok := boolField(e, "low_priv_enrollment"); ok {
+		if !lp {
+			return false, false, false, false, 0
+		}
+		lowPriv = true
+	}
+	managerApproval, _ = boolField(e, "manager_approval")
+	raSignatures, _ = numericField(e, "ra_signatures")
+	gated = managerApproval || raSignatures > 0
+	return true, gated, lowPriv, managerApproval, raSignatures
 }
 
 // objectACLHits returns findings for dangerous allow ACEs on objects matching

@@ -100,7 +100,7 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $env:CGO_ENABLED = "0"
 
 # Generate one SPDX 2.3 document for the module dependency graph.
-$moduleLines = & $go list -m -f '{{.Path}}|{{.Version}}|{{.Dir}}|{{.GoMod}}' all
+$moduleLines = & $go list -m -f '{{.Path}}|{{.Version}}|{{.Dir}}|{{.GoMod}}|{{if .Replace}}{{.Replace.Path}}|{{.Replace.Version}}|{{.Replace.Dir}}{{end}}' all
 $packages = @(
     [ordered]@{
         SPDXID = "SPDXRef-Package-ADIOE"
@@ -117,13 +117,15 @@ $relationships = @([ordered]@{ spdxElementId = "SPDXRef-DOCUMENT"; relationshipT
 $i = 0
 foreach ($line in $moduleLines) {
     if ([string]::IsNullOrWhiteSpace($line)) { continue }
-    $parts = $line -split '\|', 4
+    $parts = $line -split '\|', 7
     if ($parts.Count -lt 2) { continue }
+    $modulePath = $parts[0]
+    if ($modulePath -eq "github.com/Ganron007/AD-IOE") { continue }
     $i++
     $id = "SPDXRef-Package-$i"
-    $modulePath = $parts[0]
     $rawVersion = $parts[1]
-    $isLocal = [string]::IsNullOrWhiteSpace($rawVersion) -or $rawVersion -eq "(local)"
+    $hasReplacement = $parts.Count -ge 7 -and -not [string]::IsNullOrWhiteSpace($parts[4])
+    $isLocal = [string]::IsNullOrWhiteSpace($rawVersion) -or $rawVersion -eq "(local)" -or $hasReplacement
     $pkg = [ordered]@{
         SPDXID = $id
         name = $modulePath

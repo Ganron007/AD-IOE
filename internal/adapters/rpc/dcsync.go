@@ -3,9 +3,14 @@ package rpc
 import (
 	"encoding/hex"
 	"fmt"
+	"strings"
+	"time"
 
+	adkerb "github.com/Ganron007/AD-IOE/internal/adapters/kerberos"
 	msdrsr "github.com/TheManticoreProject/Manticore/network/dcerpc/ms-protocols/ms-drsr"
 	"github.com/TheManticoreProject/Manticore/windows/credentials"
+
+	"github.com/Ganron007/AD-IOE/internal/adapters/rpc/epm"
 )
 
 // DCSyncAccountSecrets is an ADIOE-owned view of one replicated account.
@@ -35,7 +40,25 @@ type DCSyncOptions struct {
 	User     string
 	Password string
 	Hashes   string
+	Kerberos bool
+	KDC      string
+	Realm    string
+	CCache   string
+	Kirbi    string
+	Keytab   string
+	AESKey   string
+	SPN      string
+	// Timeout bounds endpoint-mapper and DRSUAPI TCP dials/reads.
+	Timeout time.Duration
+	// RealmKDCs maps cross-realm target realms to pinned KDC hosts.
+	RealmKDCs map[string]string
+	// AuthorizePort, when set, is called after endpoint-mapper resolution and
+	// before the DRSUAPI connection is opened. Packs use it to reapply scope
+	// port restrictions to the dynamic endpoint.
+	AuthorizePort func(host string, port int) error
 }
+
+var resolveEPM = epm.ResolveTCP
 
 func convertSecrets(s *msdrsr.AccountSecrets) DCSyncAccountSecrets {
 	if s == nil {
@@ -70,11 +93,59 @@ func newDRSR(opts DCSyncOptions) (*msdrsr.Client, error) {
 		return nil, fmt.Errorf("rpc: credentials: %w", err)
 	}
 	c := msdrsr.New(opts.Host, creds)
+	timeout := opts.Timeout
+	if timeout <= 0 {
+		timeout = msdrsr.DefaultTimeout
+	}
+	c.SetTimeout(timeout)
+	if opts.Kerberos {
+		realm := strings.ToUpper(strings.TrimSpace(opts.Realm))
+		if realm == "" {
+			realm = strings.ToUpper(strings.TrimSpace(opts.Domain))
+		}
+		kdc := strings.TrimSpace(opts.KDC)
+		if kdc == "" {
+			kdc = opts.Host
+		}
+		kc, kerr := adkerb.BuildClient(adkerb.ClientOptions{
+			Username: opts.User, Realm: realm, KDC: kdc,
+			Password: opts.Password, NTHashHex: opts.Hashes, AESKeyHex: opts.AESKey,
+			KeytabPath: opts.Keytab, CCachePath: opts.CCache, KirbiPath: opts.Kirbi,
+			RealmKDCs:   opts.RealmKDCs,
+			KDCResolver: adkerb.PinnedKDCResolver(realm, kdc, opts.RealmKDCs),
+		})
+		if kerr != nil {
+			return nil, fmt.Errorf("rpc: kerberos: %w", kerr)
+		}
+		spn := strings.TrimSpace(opts.SPN)
+		if spn == "" {
+			spn = "host/" + opts.Host
+		}
+		c.SetKerberos(kc, spn)
+	}
+	if err := configureDRSRPort(c, opts); err != nil {
+		return nil, err
+	}
 	if err := c.Connect(); err != nil {
 		_ = c.Close()
 		return nil, fmt.Errorf("rpc: drsuapi connect: %w", err)
 	}
 	return c, nil
+}
+
+func configureDRSRPort(c *msdrsr.Client, opts DCSyncOptions) error {
+	if c == nil || opts.AuthorizePort == nil {
+		return nil
+	}
+	port, err := resolveEPM(opts.Host, epm.EndpointMapperPort, "e3514235-4b06-11d1-ab04-00c04fc2dcd2", 4, 0, 10*time.Second)
+	if err != nil {
+		return fmt.Errorf("rpc: resolve drsuapi endpoint: %w", err)
+	}
+	if err := opts.AuthorizePort(opts.Host, port); err != nil {
+		return err
+	}
+	c.SetPort(port)
+	return nil
 }
 
 // DCSyncByDN replicates one account identified by distinguished name.

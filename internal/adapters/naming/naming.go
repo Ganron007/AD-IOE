@@ -51,10 +51,22 @@ func (l *Listener) Close() error {
 	return first
 }
 
-// StartLLMNR starts an LLMNR listener that answers matched names with spoofIP.
-func StartLLMNR(spoofIP net.IP, names []string, onEvent func(NameEvent)) (*Listener, error) {
-	if spoofIP == nil {
-		return nil, fmt.Errorf("naming: LLMNR spoof address is required")
+// StartLLMNR starts an LLMNR listener on the interface carrying bindIP and
+// answers only the supplied names with spoofIP.
+func StartLLMNR(spoofIP, bindIP net.IP, names []string, onEvent func(NameEvent)) (*Listener, error) {
+	if spoofIP == nil || spoofIP.To4() == nil {
+		return nil, fmt.Errorf("naming: LLMNR spoof address must be IPv4")
+	}
+	if bindIP == nil || bindIP.To4() == nil {
+		return nil, fmt.Errorf("naming: LLMNR bind address must be IPv4")
+	}
+	names = NormalizeNames(names)
+	if len(names) == 0 {
+		return nil, fmt.Errorf("naming: at least one LLMNR name is required")
+	}
+	iface, err := interfaceForIPv4(bindIP)
+	if err != nil {
+		return nil, err
 	}
 	logging := llmnrserver.HandlerFunc(func(_ *llmnrserver.Server, remote net.Addr, _ llmnrserver.ResponseWriter, msg *llmnrmessage.Message) bool {
 		if onEvent != nil {
@@ -66,11 +78,7 @@ func StartLLMNR(spoofIP net.IP, names []string, onEvent func(NameEvent)) (*Liste
 		}
 		return false
 	})
-	cfg := llmnrserver.SpoofConfig{SpoofIPv4: spoofIP, AnswerA: true, TTL: 30}
-	if len(names) > 0 {
-		cfg.Mode = llmnrserver.MatchList
-		cfg.Names = names
-	}
+	cfg := llmnrserver.SpoofConfig{SpoofIPv4: spoofIP, AnswerA: true, TTL: 30, Mode: llmnrserver.MatchList, Names: names}
 	spoof, err := llmnrserver.NewSpoofHandler(cfg)
 	if err != nil {
 		return nil, err
@@ -79,6 +87,7 @@ func StartLLMNR(spoofIP net.IP, names []string, onEvent func(NameEvent)) (*Liste
 	if err != nil {
 		return nil, err
 	}
+	srv.Interface = iface
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- srv.ListenAndServe()
@@ -105,11 +114,14 @@ func StartNBNS(addr string, spoofIP net.IP, names []string, onEvent func(NameEve
 	if spoofIP == nil || spoofIP.To4() == nil {
 		return nil, fmt.Errorf("naming: NBNS requires an IPv4 spoof address")
 	}
-	cfg := nbns.SpoofConfig{SpoofIP: spoofIP}
-	if len(names) > 0 {
-		cfg.Mode = nbns.MatchList
-		cfg.Names = names
+	if strings.TrimSpace(addr) == "" {
+		return nil, fmt.Errorf("naming: NBNS bind address is required")
 	}
+	names = NormalizeNames(names)
+	if len(names) == 0 {
+		return nil, fmt.Errorf("naming: at least one NBNS name is required")
+	}
+	cfg := nbns.SpoofConfig{SpoofIP: spoofIP, Mode: nbns.MatchList, Names: names}
 	spoof, err := nbns.NewSpoofHandler(cfg)
 	if err != nil {
 		return nil, err
@@ -124,6 +136,36 @@ func StartNBNS(addr string, spoofIP net.IP, names []string, onEvent func(NameEve
 	}
 	_ = onEvent // NBNS handler hooks are not exposed by the upstream server yet.
 	return &Listener{nbns: srv}, nil
+}
+
+func interfaceForIPv4(ip net.IP) (*net.Interface, error) {
+	ip = ip.To4()
+	if ip == nil {
+		return nil, fmt.Errorf("naming: bind address must be IPv4")
+	}
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return nil, fmt.Errorf("naming: enumerate interfaces: %w", err)
+	}
+	for i := range interfaces {
+		addrs, err := interfaces[i].Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			var candidate net.IP
+			switch value := addr.(type) {
+			case *net.IPNet:
+				candidate = value.IP
+			case *net.IPAddr:
+				candidate = value.IP
+			}
+			if candidate != nil && candidate.Equal(ip) {
+				return &interfaces[i], nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("naming: no local interface has address %s", ip)
 }
 
 // NormalizeNames trims and lower-cases a name allowlist.

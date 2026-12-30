@@ -16,6 +16,10 @@ func buildTestWorkspace(t *testing.T, withFinding bool) *workspace.Workspace {
 		t.Fatal(err)
 	}
 	if withFinding {
+		artifact := workspace.Artifact{ArtifactID: "art-1", Kind: "ldap_snapshot", SHA256: strings.Repeat("a", 64)}
+		if err := w.AppendArtifact(&artifact); err != nil {
+			t.Fatal(err)
+		}
 		store, err := workspace.OpenStore(w.DBPath())
 		if err != nil {
 			t.Fatal(err)

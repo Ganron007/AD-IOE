@@ -47,6 +47,31 @@ func TestRedactArgsLeavesNonSensitiveAlone(t *testing.T) {
 	}
 }
 
+func TestRedactArgsPreservesBooleansAndMasksPositionalSecrets(t *testing.T) {
+	in := []string{
+		"ticketkit", "gpp", "decrypt", "CPASSWORD_SECRET",
+		"--save-secrets", "report", "--password-stdin", "--include-keycred", "x",
+		"-p", "PASSWORD_SECRET",
+	}
+	got := RedactArgs(in)
+	joined := strings.Join(got, "|")
+	for _, secret := range []string{"CPASSWORD_SECRET", "PASSWORD_SECRET"} {
+		if strings.Contains(joined, secret) {
+			t.Fatalf("secret %q leaked: %v", secret, got)
+		}
+	}
+	for _, keep := range []string{"--save-secrets", "report", "--password-stdin", "--include-keycred", "x"} {
+		if !strings.Contains(joined, keep) {
+			t.Fatalf("boolean/non-secret argument %q was swallowed: %v", keep, got)
+		}
+	}
+	// Positional secrets for ticketkit hash are also masked.
+	got = RedactArgs([]string{"adioe-ticketkit", "hash", "PASSWORD_SECRET"})
+	if strings.Contains(strings.Join(got, " "), "PASSWORD_SECRET") {
+		t.Fatalf("positional hash secret leaked: %v", got)
+	}
+}
+
 func TestAuthFlagsParse(t *testing.T) {
 	var a AuthFlags
 	fs := flag.NewFlagSet("test", flag.ContinueOnError)

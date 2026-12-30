@@ -13,6 +13,35 @@ import (
 	"github.com/Ganron007/AD-IOE/internal/core/fsutil"
 )
 
+func authRealmKDCs(a cli.AuthFlags) map[string]string {
+	if len(a.RealmKDCs) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(a.RealmKDCs))
+	for realm, kdc := range a.RealmKDCs {
+		out[realm] = kdc
+	}
+	return out
+}
+
+func smbCredentials(a cli.AuthFlags, serverName string) smb.Credentials {
+	return smb.Credentials{
+		Domain: a.Domain, User: a.User, Password: a.Password, Hashes: a.Hashes,
+		Kerberos: a.Kerberos, KDC: a.DC, Realm: strings.ToUpper(strings.TrimSpace(a.Domain)),
+		CCache: a.CCache, Kirbi: a.Kirbi, Keytab: a.Keytab, AESKey: a.AESKey, SPN: a.SPN,
+		ServerName: serverName, RealmKDCs: authRealmKDCs(a),
+	}
+}
+
+func hostOpsOptions(a cli.AuthFlags, host, serverName string, port int) rpc.HostOpsOptions {
+	return rpc.HostOpsOptions{
+		Host: host, Port: port, Domain: a.Domain, User: a.User, Password: a.Password, Hashes: a.Hashes,
+		Kerberos: a.Kerberos, KDC: a.DC, Realm: strings.ToUpper(strings.TrimSpace(a.Domain)),
+		CCache: a.CCache, Kirbi: a.Kirbi, Keytab: a.Keytab, AESKey: a.AESKey, SPN: a.SPN,
+		ServerName: serverName, RealmKDCs: authRealmKDCs(a),
+	}
+}
+
 func runSMBSessions(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("smb sessions", "usage: adioe-netenum smb sessions [flags] <host>", stderr)
 	var wsDir string
@@ -35,13 +64,15 @@ func runSMBSessions(args []string, stdout, stderr io.Writer) int {
 	if code != cli.ExitOK {
 		return code
 	}
-	sessions, err := smb.ListSessions(pinned.DialHost(), *port, smb.Credentials{Domain: auth.Domain, User: auth.User, Password: auth.Password, Hashes: auth.Hashes}, timeout)
+	sessions, err := smb.ListSessions(pinned.DialHost(), *port, smbCredentials(auth, host), timeout)
 	if err != nil {
-		auditReadResult(w, "sessions", host, args, "error")
+		auditReadFailure(w, "sessions", host, args, stderr)
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return cli.ExitError
 	}
-	auditRead(w, "sessions", host, args)
+	if aerr := auditRead(w, "sessions", host, args, stderr); aerr != nil {
+		return cli.ExitError
+	}
 	if *asJSON {
 		_ = cli.WriteJSON(stdout, sessions)
 		return cli.ExitOK
@@ -74,13 +105,15 @@ func runSMBStat(args []string, stdout, stderr io.Writer) int {
 	if code != cli.ExitOK {
 		return code
 	}
-	info, err := smb.StatFile(pinned.DialHost(), *port, smb.Credentials{Domain: auth.Domain, User: auth.User, Password: auth.Password, Hashes: auth.Hashes}, share, remote, timeout)
+	info, err := smb.StatFile(pinned.DialHost(), *port, smbCredentials(auth, host), share, remote, timeout)
 	if err != nil {
-		auditReadResult(w, "stat", host, args, "error")
+		auditReadFailure(w, "stat", host, args, stderr)
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return cli.ExitError
 	}
-	auditRead(w, "stat", host, args)
+	if aerr := auditRead(w, "stat", host, args, stderr); aerr != nil {
+		return cli.ExitError
+	}
 	if *asJSON {
 		_ = cli.WriteJSON(stdout, info)
 		return cli.ExitOK
@@ -91,20 +124,21 @@ func runSMBStat(args []string, stdout, stderr io.Writer) int {
 }
 
 type rpcReadOptions struct {
-	Host    string
-	Auth    cli.AuthFlags
-	Port    int
-	Timeout time.Duration
-	AsJSON  bool
-	Out     string
-	Query   string
-	Root    string
-	Zone    string
-	Node    string
-	Kind    string
-	Share   string
-	SID     string
-	Limit   uint
+	ServerName string
+	Host       string
+	Auth       cli.AuthFlags
+	Port       int
+	Timeout    time.Duration
+	AsJSON     bool
+	Out        string
+	Query      string
+	Root       string
+	Zone       string
+	Node       string
+	Kind       string
+	Share      string
+	SID        string
+	Limit      uint
 }
 
 func runRPC(args []string, stdout, stderr io.Writer) int {
@@ -122,30 +156,30 @@ func runRPC(args []string, stdout, stderr io.Writer) int {
 		})
 	case "shares":
 		return runRPCRead(args[1:], "shares", "usage: adioe-netenum rpc shares [flags] <host>", 1, 1, stdout, stderr, func(o rpcReadOptions, pos []string) (any, error) {
-			return smb.ListShares(o.Host, o.Port, smb.Credentials{Domain: o.Auth.Domain, User: o.Auth.User, Password: o.Auth.Password, Hashes: o.Auth.Hashes}, o.Timeout)
+			return smb.ListShares(o.Host, o.Port, smbCredentials(o.Auth, o.ServerName), o.Timeout)
 		})
 	case "sessions":
 		return runRPCRead(args[1:], "sessions", "usage: adioe-netenum rpc sessions [flags] <host>", 1, 1, stdout, stderr, func(o rpcReadOptions, pos []string) (any, error) {
 			if o.Share == "termsrv" {
-				return rpc.TermSessions(rpc.HostOpsOptions{Host: o.Host, Port: o.Port, Domain: o.Auth.Domain, User: o.Auth.User, Password: o.Auth.Password, Hashes: o.Auth.Hashes})
+				return rpc.TermSessions(hostOpsOptions(o.Auth, o.Host, o.ServerName, o.Port))
 			}
-			return rpc.Sessions(rpc.HostOpsOptions{Host: o.Host, Port: o.Port, Domain: o.Auth.Domain, User: o.Auth.User, Password: o.Auth.Password, Hashes: o.Auth.Hashes})
+			return rpc.Sessions(hostOpsOptions(o.Auth, o.Host, o.ServerName, o.Port))
 		})
 	case "termsessions":
 		return runRPCRead(args[1:], "termsessions", "usage: adioe-netenum rpc termsessions [flags] <host>", 1, 1, stdout, stderr, func(o rpcReadOptions, pos []string) (any, error) {
-			return rpc.TermSessions(rpc.HostOpsOptions{Host: o.Host, Port: o.Port, Domain: o.Auth.Domain, User: o.Auth.User, Password: o.Auth.Password, Hashes: o.Auth.Hashes})
+			return rpc.TermSessions(hostOpsOptions(o.Auth, o.Host, o.ServerName, o.Port))
 		})
 	case "info":
 		return runRPCRead(args[1:], "info", "usage: adioe-netenum rpc info [flags] <host>", 1, 1, stdout, stderr, func(o rpcReadOptions, pos []string) (any, error) {
-			return rpc.ServerInfo(rpc.HostOpsOptions{Host: o.Host, Port: o.Port, Domain: o.Auth.Domain, User: o.Auth.User, Password: o.Auth.Password, Hashes: o.Auth.Hashes})
+			return rpc.ServerInfo(hostOpsOptions(o.Auth, o.Host, o.ServerName, o.Port))
 		})
 	case "services":
 		return runRPCRead(args[1:], "services", "usage: adioe-netenum rpc services [flags] <host>", 1, 1, stdout, stderr, func(o rpcReadOptions, pos []string) (any, error) {
-			return rpc.Services(rpc.HostOpsOptions{Host: o.Host, Port: o.Port, Domain: o.Auth.Domain, User: o.Auth.User, Password: o.Auth.Password, Hashes: o.Auth.Hashes})
+			return rpc.Services(hostOpsOptions(o.Auth, o.Host, o.ServerName, o.Port))
 		})
 	case "service":
 		return runRPCRead(args[1:], "service", "usage: adioe-netenum rpc service [flags] <host> <name>", 2, 2, stdout, stderr, func(o rpcReadOptions, pos []string) (any, error) {
-			return rpc.ServiceConfig(rpc.HostOpsOptions{Host: o.Host, Port: o.Port, Domain: o.Auth.Domain, User: o.Auth.User, Password: o.Auth.Password, Hashes: o.Auth.Hashes}, pos[1])
+			return rpc.ServiceConfig(hostOpsOptions(o.Auth, o.Host, o.ServerName, o.Port), pos[1])
 		})
 	case "tasks":
 		return runRPCRead(args[1:], "tasks", "usage: adioe-netenum rpc tasks [flags] <host> [root]", 1, 2, stdout, stderr, func(o rpcReadOptions, pos []string) (any, error) {
@@ -153,7 +187,7 @@ func runRPC(args []string, stdout, stderr io.Writer) int {
 			if len(pos) == 2 {
 				root = pos[1]
 			}
-			return rpc.Tasks(rpc.HostOpsOptions{Host: o.Host, Port: o.Port, Domain: o.Auth.Domain, User: o.Auth.User, Password: o.Auth.Password, Hashes: o.Auth.Hashes}, root, int(o.Limit))
+			return rpc.Tasks(hostOpsOptions(o.Auth, o.Host, o.ServerName, o.Port), root, int(o.Limit))
 		})
 	case "registry":
 		return runRPCRegistry(args[1:], stdout, stderr)
@@ -163,11 +197,11 @@ func runRPC(args []string, stdout, stderr io.Writer) int {
 		return runRPCLSA(args[1:], stdout, stderr)
 	case "printers":
 		return runRPCRead(args[1:], "printers", "usage: adioe-netenum rpc printers [flags] <host>", 1, 1, stdout, stderr, func(o rpcReadOptions, pos []string) (any, error) {
-			return rpc.Printers(rpc.HostOpsOptions{Host: o.Host, Port: o.Port, Domain: o.Auth.Domain, User: o.Auth.User, Password: o.Auth.Password, Hashes: o.Auth.Hashes})
+			return rpc.Printers(hostOpsOptions(o.Auth, o.Host, o.ServerName, o.Port))
 		})
 	case "dns":
 		return runRPCRead(args[1:], "dns", "usage: adioe-netenum rpc dns [flags] <host> --zone <zone> [--node <node>]", 1, 1, stdout, stderr, func(o rpcReadOptions, pos []string) (any, error) {
-			return rpc.DNS(rpc.HostOpsOptions{Host: o.Host, Port: o.Port, Domain: o.Auth.Domain, User: o.Auth.User, Password: o.Auth.Password, Hashes: o.Auth.Hashes}, o.Zone, o.Node)
+			return rpc.DNS(hostOpsOptions(o.Auth, o.Host, o.ServerName, o.Port), o.Zone, o.Node)
 		})
 	case "dhcp":
 		return runRPCRead(args[1:], "dhcp", "usage: adioe-netenum rpc dhcp [flags] <host> [--kind options|classes]", 1, 1, stdout, stderr, func(o rpcReadOptions, pos []string) (any, error) {
@@ -175,15 +209,15 @@ func runRPC(args []string, stdout, stderr io.Writer) int {
 			if kind == "" {
 				kind = "options"
 			}
-			return rpc.DHCP(rpc.HostOpsOptions{Host: o.Host, Port: o.Port, Domain: o.Auth.Domain, User: o.Auth.User, Password: o.Auth.Password, Hashes: o.Auth.Hashes}, kind)
+			return rpc.DHCP(hostOpsOptions(o.Auth, o.Host, o.ServerName, o.Port), kind)
 		})
 	case "dfs":
 		return runRPCRead(args[1:], "dfs", "usage: adioe-netenum rpc dfs [flags] <host>", 1, 1, stdout, stderr, func(o rpcReadOptions, pos []string) (any, error) {
-			return rpc.DFS(rpc.HostOpsOptions{Host: o.Host, Port: o.Port, Domain: o.Auth.Domain, User: o.Auth.User, Password: o.Auth.Password, Hashes: o.Auth.Hashes}, o.Root)
+			return rpc.DFS(hostOpsOptions(o.Auth, o.Host, o.ServerName, o.Port), o.Root)
 		})
 	case "vss":
 		return runRPCRead(args[1:], "vss", "usage: adioe-netenum rpc vss [flags] <host> [--share <share>]", 1, 1, stdout, stderr, func(o rpcReadOptions, pos []string) (any, error) {
-			return rpc.VSS(rpc.HostOpsOptions{Host: o.Host, Port: o.Port, Domain: o.Auth.Domain, User: o.Auth.User, Password: o.Auth.Password, Hashes: o.Auth.Hashes}, o.Share)
+			return rpc.VSS(hostOpsOptions(o.Auth, o.Host, o.ServerName, o.Port), o.Share)
 		})
 	default:
 		fmt.Fprintf(stderr, "error: unknown rpc subcommand %q\n", args[0])
@@ -229,14 +263,16 @@ func runRPCRead(args []string, cmd, usageLine string, minArgs, maxArgs int, stdo
 	if code != cli.ExitOK {
 		return code
 	}
-	opts := rpcReadOptions{Host: pinned.DialHost(), Auth: auth, Port: *port, Timeout: timeout, AsJSON: *asJSON, Out: *out, Query: *query, Root: *root, Zone: *zone, Node: *node, Kind: *kind, Share: *share, SID: *sid, Limit: *limit}
+	opts := rpcReadOptions{Host: pinned.DialHost(), ServerName: host, Auth: auth, Port: *port, Timeout: timeout, AsJSON: *asJSON, Out: *out, Query: *query, Root: *root, Zone: *zone, Node: *node, Kind: *kind, Share: *share, SID: *sid, Limit: *limit}
 	value, err := fn(opts, fs.Args())
 	if err != nil {
-		auditReadResult(w, "rpc."+cmd, host, args, "error")
+		auditReadFailure(w, "rpc."+cmd, host, args, stderr)
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return cli.ExitError
 	}
-	auditRead(w, "rpc."+cmd, host, args)
+	if aerr := auditRead(w, "rpc."+cmd, host, args, stderr); aerr != nil {
+		return cli.ExitError
+	}
 	if *out != "" {
 		data, err := json.MarshalIndent(value, "", "  ")
 		if err != nil {
@@ -280,15 +316,15 @@ func runRPCRegistry(args []string, stdout, stderr io.Writer) int {
 	switch action {
 	case "get":
 		return runRPCRead(args[1:], "registry get", "usage: adioe-netenum rpc registry get [flags] <host> <key> <value>", 3, 3, stdout, stderr, func(o rpcReadOptions, pos []string) (any, error) {
-			return rpc.RegistryGet(rpc.HostOpsOptions{Host: o.Host, Port: o.Port, Domain: o.Auth.Domain, User: o.Auth.User, Password: o.Auth.Password, Hashes: o.Auth.Hashes}, pos[1], pos[2])
+			return rpc.RegistryGet(hostOpsOptions(o.Auth, o.Host, o.ServerName, o.Port), pos[1], pos[2])
 		})
 	case "enum":
 		return runRPCRead(args[1:], "registry enum", "usage: adioe-netenum rpc registry enum [flags] <host> <key>", 2, 2, stdout, stderr, func(o rpcReadOptions, pos []string) (any, error) {
-			return rpc.RegistryEnum(rpc.HostOpsOptions{Host: o.Host, Port: o.Port, Domain: o.Auth.Domain, User: o.Auth.User, Password: o.Auth.Password, Hashes: o.Auth.Hashes}, pos[1])
+			return rpc.RegistryEnum(hostOpsOptions(o.Auth, o.Host, o.ServerName, o.Port), pos[1])
 		})
 	case "export":
 		return runRPCRead(args[1:], "registry export", "usage: adioe-netenum rpc registry export [flags] <host> <key> --out <file>", 2, 2, stdout, stderr, func(o rpcReadOptions, pos []string) (any, error) {
-			return rpc.RegistryEnum(rpc.HostOpsOptions{Host: o.Host, Port: o.Port, Domain: o.Auth.Domain, User: o.Auth.User, Password: o.Auth.Password, Hashes: o.Auth.Hashes}, pos[1])
+			return rpc.RegistryEnum(hostOpsOptions(o.Auth, o.Host, o.ServerName, o.Port), pos[1])
 		})
 	default:
 		fmt.Fprintf(stderr, "error: unknown registry action %q\n", args[0])
@@ -304,11 +340,11 @@ func runRPCEventLog(args []string, stdout, stderr io.Writer) int {
 	switch strings.ToLower(args[0]) {
 	case "list":
 		return runRPCRead(args[1:], "eventlog list", "usage: adioe-netenum rpc eventlog list [flags] <host>", 1, 1, stdout, stderr, func(o rpcReadOptions, pos []string) (any, error) {
-			return rpc.EventChannels(rpc.HostOpsOptions{Host: o.Host, Port: o.Port, Domain: o.Auth.Domain, User: o.Auth.User, Password: o.Auth.Password, Hashes: o.Auth.Hashes})
+			return rpc.EventChannels(hostOpsOptions(o.Auth, o.Host, o.ServerName, o.Port))
 		})
 	case "query":
 		return runRPCRead(args[1:], "eventlog query", "usage: adioe-netenum rpc eventlog query [flags] <host> <channel> [--query <xpath>]", 2, 2, stdout, stderr, func(o rpcReadOptions, pos []string) (any, error) {
-			return rpc.EventQuery(rpc.HostOpsOptions{Host: o.Host, Port: o.Port, Domain: o.Auth.Domain, User: o.Auth.User, Password: o.Auth.Password, Hashes: o.Auth.Hashes}, pos[1], o.Query, uint32(o.Limit))
+			return rpc.EventQuery(hostOpsOptions(o.Auth, o.Host, o.ServerName, o.Port), pos[1], o.Query, uint32(o.Limit))
 		})
 	default:
 		fmt.Fprintf(stderr, "error: unknown eventlog action %q\n", args[0])
@@ -329,13 +365,13 @@ func runRPCLSA(args []string, stdout, stderr io.Writer) int {
 				if len(pos) != 2 {
 					return nil, fmt.Errorf("lsa lookup requires a name or SID")
 				}
-				return rpc.LSALookup(rpc.HostOpsOptions{Host: o.Host, Port: o.Port, Domain: o.Auth.Domain, User: o.Auth.User, Password: o.Auth.Password, Hashes: o.Auth.Hashes}, pos[1])
+				return rpc.LSALookup(hostOpsOptions(o.Auth, o.Host, o.ServerName, o.Port), pos[1])
 			}
 			sid := o.SID
 			if len(pos) == 2 {
 				sid = pos[1]
 			}
-			info, err := rpc.LSA(rpc.HostOpsOptions{Host: o.Host, Port: o.Port, Domain: o.Auth.Domain, User: o.Auth.User, Password: o.Auth.Password, Hashes: o.Auth.Hashes}, sid)
+			info, err := rpc.LSA(hostOpsOptions(o.Auth, o.Host, o.ServerName, o.Port), sid)
 			if err != nil {
 				return nil, err
 			}

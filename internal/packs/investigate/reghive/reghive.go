@@ -172,7 +172,8 @@ func runTriage(args []string, stdout, stderr io.Writer) int {
 		allEntities = append(allEntities, entities...)
 	}
 
-	findings := rules.DefaultRegistry().Evaluate(rules.Context{Entities: allEntities, Now: time.Now().UTC()})
+	now := time.Now().UTC()
+	findings := rules.DefaultRegistry().Evaluate(rules.Context{Entities: allEntities, Now: now})
 
 	if ws != nil {
 		store, err := corews.OpenStore(ws.DBPath())
@@ -180,21 +181,17 @@ func runTriage(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "error: %v\n", err)
 			return cli.ExitError
 		}
-		for _, e := range allEntities {
-			if err := store.InsertEntity(e); err != nil {
-				_ = store.Close()
-				fmt.Fprintf(stderr, "error: store entity: %v\n", err)
-				return cli.ExitError
-			}
-		}
-		for _, f := range findings {
-			if _, err := store.InsertFinding(f); err != nil {
-				_ = store.Close()
-				fmt.Fprintf(stderr, "error: store finding: %v\n", err)
-				return cli.ExitError
-			}
+		snapID := fmt.Sprintf("reghive-%d", now.UnixNano())
+		if err := store.SaveSnapshot(model.Snapshot{ID: snapID, Kind: "registry", TakenAt: now, Meta: map[string]string{"source": "reghive triage"}}, allEntities, findings); err != nil {
+			_ = store.Close()
+			fmt.Fprintf(stderr, "error: store snapshot: %v\n", err)
+			return cli.ExitError
 		}
 		_ = store.Close()
+		if _, err := ws.AppendAudit(corews.AuditRecord{CapabilityID: "investigate.reghive.triage", Mutation: string(model.MutationRead), Profile: ws.Profile, ArgsRedacted: cli.RedactArgs(args), Result: "ok", Artifacts: artifactIDs}); err != nil {
+			fmt.Fprintf(stderr, "error: audit: %v\n", err)
+			return cli.ExitError
+		}
 		data, err := report.Build(ws)
 		if err != nil {
 			fmt.Fprintf(stderr, "error: %v\n", err)
