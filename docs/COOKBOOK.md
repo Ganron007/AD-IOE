@@ -1,6 +1,6 @@
-# AD-IOE User Guide & Cookbook
+# AD-IOE Cookbook
 
-Practical, authorized-use workflows for the implemented ADIOE binaries. For the full reference
+Practical, authorized-use workflows for the ADIOE binaries. For the full reference
 (installation, workspace/authorization requirements, target guard behavior, and known limits), read
 [`USER-GUIDE.md`](USER-GUIDE.md). Build all tools with:
 
@@ -14,10 +14,13 @@ $env:PATH = "$PWD\bin;$env:PATH"
 > current shell) instead of passing `-p` on the command line. `--password-stdin` reads the password
 > from stdin, and `--password-prompt` reads a hidden prompt with `x/term.ReadPassword`. Kerberos
 > commands accept `-k` with ccache/keytab/kirbi/AES/hash credentials, fall back to `KRB5CCNAME`
-> when no ticket source is given, and accept repeatable `--realm-kdc REALM=HOST` mappings. PKINIT
-> requires explicit KDC trust (`--pkinit-ca <PEM>` or `--pkinit-kdc-cert <PEM>`; `--insecure-pkinit`
-> is lab-only). Global flags (`--debug`, `--quiet`, `--no-color`, `--save-secrets`, `--fail-on`)
-> are accepted by every binary wherever flags are parsed.
+> when no ticket source is given, and accept repeatable `--realm-kdc REALM=HOST` mappings. Kerberos
+> operations authorize and pin the home KDC and every `--realm-kdc` host on TCP/88; include port
+> `88` when a workspace scope restricts ports. PKINIT requires explicit KDC trust
+> (`--pkinit-ca <PEM>` or `--pkinit-kdc-cert <PEM>`; `--insecure-pkinit` is lab-only). Global
+> flags (`--debug`, `--quiet`, `--no-color`, `--save-secrets`, `--fail-on`) are accepted by every
+> binary wherever flags are parsed. `--save-secrets` batches all secret entries from one command
+> into a single vault write and hidden passphrase prompt.
 
 ## 1. Offline investigation (read-only, safe on IR workstations)
 
@@ -100,10 +103,12 @@ adioe-netenum rpc catalog svcctl
 ## 4. Authorized operations (engagement workspace: bounded scope + authorization + --authorized, audited)
 
 > **Target guard:** live calls resolve all A/AAAA records, apply exclusions to every resolved address,
-> enforce `--port` when the workspace scope lists ports, and pin dial endpoints for `netenum`, all
-> `winops` host commands, `adops`, `kerbops`, `adcsops`, relay/poison/decoy listeners, and `adsnap`
-> plain/Kerberos LDAP. Verified LDAPS/StartTLS validates resolved addresses at authorization time
-> but dials the logical hostname (documented residual). Dry-run is a lexical preview with no DNS or
+> enforce `--port` when the workspace scope lists ports, and pin endpoints by exact host and port for
+> `netenum`, all `winops` host commands, `adops`, `kerbops`, `adcsops`, relay/poison/decoy listeners,
+> and `adsnap` plain/Kerberos LDAP. `kerbops` (always) and other commands run with `-k` authorize
+> and pin the home KDC and explicit `--realm-kdc` hosts on TCP/88; `adops shadowcred auth` needs
+> only KDC TCP/88. Verified LDAPS/StartTLS validates resolved addresses at authorization time but
+> dials the logical hostname (documented residual). Dry-run is a lexical preview with no DNS or
 > target I/O. See [`USER-GUIDE.md`](USER-GUIDE.md) §3.
 
 ```powershell
@@ -153,9 +158,11 @@ adioe-adops shadowcred remove --identifier <KeyCredentialLink-id> --confirm `
 adioe-adops shadowcred add -w .\eng.adioe --authorized --dc dc01.lab.local `
   -u alice --password-env LAB_PASSWORD -d LAB --target 'CN=SQL01,DC=lab,DC=local' `
   --cert-out sql01.crt --key-out sql01.key
+# shadowcred auth authorizes only the KDC on TCP/88; with --save-secrets the NT hash and optional
+# ccache are written together in one vault passphrase prompt.
 adioe-adops shadowcred auth -w .\eng.adioe --authorized --dc dc01.lab.local `
   --target 'CN=SQL01,DC=lab,DC=local' --account SQL01$ --cert sql01.crt --key sql01.key `
-  -d LAB --pkinit-ca .\lab-ca.pem
+  --ccache sql01.ccache --save-secrets -d LAB --pkinit-ca .\lab-ca.pem
 adioe-adops acl grant -w .\eng.adioe --authorized --dc dc01.lab.local `
   -u alice --password-env LAB_PASSWORD -d LAB --target 'CN=SQL01,DC=lab,DC=local' `
   --sid 'S-1-5-21-1-2-3-1105' --right GenericAll
@@ -187,7 +194,8 @@ adioe-winops exec -w .\eng.adioe --authorized --method scmr --target 10.0.0.5 --
 # eventlog clear, raw RPC/admin rpc)
 adioe-winops eventlog clear --confirm -w .\eng.adioe --authorized --target 10.0.0.5 `
   --channel System -u admin --password-env LAB_PASSWORD -d LAB
-# Raw RPC over SMB pipe or ncacn_ip_tcp (tcp requires an explicit approved --port)
+# Raw RPC over SMB pipe or ncacn_ip_tcp (tcp requires an explicit approved --port;
+# Kerberos over TCP uses packet-privacy authentication level)
 adioe-winops rpc call --confirm -w .\eng.adioe --authorized --target 10.0.0.5 `
   --transport tcp --port 135 --uuid 12345678-1234-abcd-ef00-0123456789ab --opnum 0 --stub 00 `
   -u admin --password-env LAB_PASSWORD -d LAB

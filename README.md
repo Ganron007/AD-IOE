@@ -8,17 +8,12 @@
   <p><strong>Active Directory security across the full engagement lifecycle.</strong></p>
 
   <p>
-    <img src="https://img.shields.io/badge/status-pre--release-orange.svg" alt="Status: pre-release">
-    <img src="https://img.shields.io/badge/Go-1.25-00ADD8.svg?logo=go&amp;logoColor=white" alt="Go 1.25">
+    <img src="https://img.shields.io/badge/Go-1.25%2B-00ADD8.svg?logo=go&amp;logoColor=white" alt="Go 1.25+">
     <img src="https://img.shields.io/badge/CGO-disabled-success.svg" alt="CGO disabled">
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg" alt="Platforms: Windows, Linux, macOS">
     <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT">
-    <img src="https://img.shields.io/badge/lab%20validation-pending-yellow.svg" alt="Lab validation pending">
   </p>
 </div>
-
-> [!IMPORTANT]
-> **Pre-release.** The v1.0 implementation is complete, and the third-pass review plus Phase 1 and Pre-Test Batches A/B hardening have landed. Local pure-Go build, vet, unit/shuffled/race suites, module checks, boundary tests, and reproducible release packaging pass. AD-IOE has **not** yet been validated against a live AD/KDC/CA/SMB lab and has no published signed releases. Use only in authorized labs and engagements.
 
 ---
 
@@ -159,9 +154,9 @@ flowchart LR
 
 - `internal/core` has **zero** provider imports.
 - Only `internal/adapters/...` may import Manticore or `winacl`.
-- Investigator binaries link only read-side adapter surfaces (`smb/read`, `rpc/read`, `directory/read`, `kerberos/ticket`, `keycred`, base `acl`).
+- Investigator binaries link only read-side adapter surfaces (`smb/read`, `rpc/read`, `directory/read`, `kerberos/auth`, `kerberos/ticket`, `keycred`, base `acl`). Transitive investigator linkage is mechanically enforced by tests.
 - Packs cannot call `net.Dial*` or `net.Listen*` directly.
-- All boundary and IBM i exclusion rules are enforced automatically by unit tests.
+- Boundary and IBM i exclusion rules are enforced automatically by unit tests.
 
 ---
 
@@ -172,20 +167,23 @@ Requires **Go 1.25+**. No C toolchain needed.
 ```powershell
 # Build all 14 binaries
 $env:CGO_ENABLED = '0'
-go build -o .\bin\ ./cmd/...
+go build -o .\bin\ .\cmd\...
 $env:PATH = "$PWD\bin;$env:PATH"
 
 # Create an investigation workspace
 adioe-workspace init .\case01 --kind case --profile investigate --scope-host dc01.lab.local
 
-# Offline forensics & capture analysis
+# Offline forensics, registry, and capture analysis
 adioe-adforensics triage .\evidence -w .\case01.adioe --format json
 adioe-reghive triage .\SYSTEM -w .\case01.adioe
 adioe-capscope pcap ingest .\capture.pcapng -w .\case01.adioe
 
-# Read-only live enumeration (scope must include the target)
+# Read-only live enumeration (target must be in scope)
 adioe-adsnap snapshot -w .\case01.adioe --dc dc01.lab.local --include-acls --include-adcs
 adioe-netenum rpc rpcdump -w .\case01.adioe dc01.lab.local
+
+# Reports support --format md|html|json|yaml|csv
+adioe-workspace report .\case01.adioe --format html -o .\case01.adioe\reports\report.html
 ```
 
 Operate and emulate tools require an **engagement** workspace, scoped targets, a bounded authorization window, and `--authorized`:
@@ -198,6 +196,7 @@ adioe-workspace init .\eng01 --kind engagement --profile operate `
 
 # Policy-checked dry run (no DNS lookup, no network I/O)
 # Prefer --password-env, --password-stdin, or the hidden --password-prompt over -p.
+$env:LAB_PASSWORD = 'use-your-lab-secret'
 adioe-kerbops gettgt -w .\eng01.adioe --authorized --dry-run `
   --dc dc01.lab.local -u alice --password-env LAB_PASSWORD -d lab.local
 ```
@@ -210,7 +209,16 @@ CGO_ENABLED=0 go build -o ./bin/ ./cmd/...
 export PATH="$PWD/bin:$PATH"
 
 adioe-workspace init ./case01 --kind case --profile investigate --scope-host dc01.lab.local
-adioe-adforensics triage ./evidence -w ./case01.adioe --format json
+adioe-adforensics triage ./evidence -w ./case01.adioe --format yaml
+adioe-workspace report ./case01.adioe --format md -o ./case01.adioe/reports/report.md
+
+export LAB_PASSWORD='use-your-lab-secret'
+adioe-workspace init ./eng01 --kind engagement --profile operate \
+  --authorized-by "CISO" --reference ENG-001 \
+  --valid-from 2026-12-20T00:00:00Z --valid-until 2027-01-20T00:00:00Z \
+  --scope-host dc01.lab.local
+adioe-kerbops gettgt -w ./eng01.adioe --authorized --dry-run \
+  --dc dc01.lab.local -u alice --password-env LAB_PASSWORD -d lab.local
 ```
 
 </details>
@@ -233,11 +241,11 @@ case01.adioe/
 └── vault.bin          # Optional ADIOEV2 Argon2id + AES-256-GCM secret vault
 ```
 
-- **Read-only by construction** — investigator binaries cannot reach mutating adapter packages.
-- **Fail-closed policy** — engagement workspace, bounded authorization, target scope, `--authorized`, and flag-only `--confirm` for destructive capabilities.
-- **Resolved & pinned targets** — live authorization resolves A/AAAA records, applies exclusions to every address, enforces scoped ports, and dials pinned endpoints across `netenum`, `winops`, `adops`, `kerbops`, `adcsops`, relay/poison/decoy listeners, and `adsnap` plain/Kerberos LDAP. *(Verified LDAPS/StartTLS validates resolved addresses at authorization time but dials by logical hostname pending upstream Manticore support.)*
-- **Auditable execution** — a `started` record is committed before any target-side effect and finalized with duration, artifacts, and pinned endpoints on success/error/panic.
-- **Secret-aware by default** — no secrets in reports, manifests, or audit logs; private keys and exports use atomic `0600` helpers (`0700` dirs); KeyCredentialLink private material is rejected; `--save-secrets` uses vault v2 with a hidden passphrase prompt; Hashcat capture exports are default-off behind `--export-hashes`.
+- **Read-only by construction** — investigator binaries link only read-side adapter packages; transitive linkage is checked by boundary tests.
+- **Fail-closed policy** — engagement workspace, bounded authorization window, target scope, `--authorized`, and flag-only `--confirm` for destructive capabilities. `--dry-run` performs lexical policy evaluation and audit only, with no DNS or target I/O.
+- **Resolved, pinned targets** — live authorization resolves A/AAAA records, applies exclusions to every address, enforces scoped ports, and pins exact `(host, port)` endpoints across `netenum`, `winops`, `adops`, `kerbops`, `adcsops`, relay/poison/decoy listeners, and `adsnap` plain/Kerberos LDAP. Kerberos operations authorize and pin TCP/88 KDC endpoints for the home KDC and any explicit `--realm-kdc` hosts; Kerberos raw RPC over TCP uses packet-privacy authentication. *(Verified LDAPS/StartTLS validates resolved addresses at authorization time but dials by logical hostname pending upstream Manticore pinning support.)*
+- **Hash-chained audit trail** — a `started` record is committed before any target-side effect and finalized with duration, artifacts, and pinned endpoints on success/error/panic.
+- **Secret hygiene** — no secrets in reports, manifests, or audit logs; private keys and exports use atomic `0600` helpers (`0700` dirs); KeyCredentialLink private material is rejected; `--save-secrets` uses the `ADIOEV2` vault (Argon2id + AES-256-GCM) with a hidden passphrase prompt and batches all entries for one invocation into a single vault write; Hashcat capture exports are default-off behind `--export-hashes`.
 - **Offline unit tests** — default tests use synthetic fixtures and fake transports only; live tests are environment-gated.
 
 The workspace is an evidence container, not an encrypted enclave. Protect it with OS permissions (NTFS ACLs on Windows). See [`docs/SECURITY.md`](docs/SECURITY.md) for the full threat model and known limitations.
@@ -252,6 +260,7 @@ The workspace is an evidence container, not an encrypted enclave. Protect it wit
 | [`docs/USER-GUIDE.md`](docs/USER-GUIDE.md) | End-user guide: installation, workspaces, target authorization, tool reference, and known limits |
 | [`docs/SECURITY.md`](docs/SECURITY.md) | Threat model, trust boundaries, secret handling, and parser risks |
 | [`docs/COOKBOOK.md`](docs/COOKBOOK.md) | Copy-paste workflows organized by tool |
+| [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) | Upstream license notices for Manticore and winacl |
 
 ---
 
@@ -280,52 +289,8 @@ AD-IOE/
 
 ---
 
-## Validation status
-
-<table>
-  <thead>
-    <tr>
-      <th align="left">Status</th>
-      <th align="left">Area</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td rowspan="6" valign="top"><strong>Verified locally</strong></td>
-      <td><code>go build ./...</code>, <code>go build ./cmd/...</code>, <code>go vet ./...</code> (<code>CGO_ENABLED=0</code>), full &amp; shuffled unit tests, <code>go mod verify</code>, and <code>go mod tidy -diff -go=1.25.0</code></td>
-    </tr>
-    <tr>
-      <td>Race tests for core, CLI, operate packs, emulate packs, and SMB/naming/capture adapters</td>
-    </tr>
-    <tr>
-      <td>Cross-builds for Linux/amd64, Darwin/arm64, and Windows/arm64; six-target release packaging with SPDX 2.3 SBOM, checksums, and reproducible zip modes</td>
-    </tr>
-    <tr>
-      <td>Phase 1 security hardening: scenario cleanup/confirm safety, plain-TCP LDAP NTLM sealing, DPAPI HMAC order, <code>ICertPassage</code> validation, atomic <code>0600</code>/<code>0700</code> file helpers, Manticore <code>TargetedKerberoast</code>, listener pre-bind &amp; relay cleanup, report escaping/provenance, capture limits (128 MiB cap), and pinned target endpoints</td>
-    </tr>
-    <tr>
-      <td>Third-pass review and Pre-Test Batch A: PKINIT trust policy, fail-closed decoy/scenario audit, dynamic RPC EPM port revalidation, LLMNR/NBNS bind and name allowlists, ACL/DCSync and WriteProperty GUID semantics, workspace verification (FK/evidence/symlink/read-only), WAL + single-pass ingest + OS audit locks, credential env/stdin/hidden prompt and redaction hardening, Kerberos <code>KRB5CCNAME</code>/<code>--realm-kdc</code> pinning, and expanded CI race matrix</td>
-    </tr>
-    <tr>
-      <td>Pre-Test Batch B: vault v2 (AAD-authenticated Argon2id params, v1 decrypt compatibility), global CLI/YAML/<code>--fail-on</code>/<code>--save-secrets</code> wiring across all 14 binaries, capture decoder modernization (SMB2/DCE-RPC/SPNEGO/NTLM/Kerberos), activity-rule accuracy (ACT-006/007/009), relay dedup/service name/raw TCP RPC/pinned-endpoint panic audit, and default-off Hashcat export gating</td>
-    </tr>
-    <tr>
-      <td rowspan="3" valign="top"><strong>Pending</strong></td>
-      <td>Live AD/KDC/CA/SMB interoperability, relay/coercion/ADCS/PKINIT flows in an authorized lab</td>
-    </tr>
-    <tr>
-      <td>Signed release artifacts</td>
-    </tr>
-    <tr>
-      <td>Real-world performance profiling on very large NTDS databases and captures</td>
-    </tr>
-  </tbody>
-</table>
-
----
-
 ## Authorized use & license
 
 AD-IOE is intended strictly for authorized security testing, incident response, labs, and engagements with explicit written authorization. Operate and emulate capabilities are mutating or destructive; you are responsible for scope, authorization, and impact. **IBM i / AS/400 is explicitly out of scope.**
 
-Released under the [MIT License](LICENSE). Built on [Manticore](https://github.com/TheManticoreProject/Manticore) (MIT) and [winacl](https://github.com/TheManticoreProject/winacl) — see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+Released under the [MIT License](LICENSE). Built on [Manticore](https://github.com/TheManticoreProject/Manticore) (MIT) and [winacl](https://github.com/TheManticoreProject/winacl) (MIT) — see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
