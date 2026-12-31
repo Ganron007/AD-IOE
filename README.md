@@ -12,7 +12,6 @@
     <img src="https://img.shields.io/badge/CGO-disabled-success.svg" alt="CGO disabled">
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg" alt="Platforms: Windows, Linux, macOS">
     <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT">
-    <img src="https://img.shields.io/badge/lab%20validation-pending-yellow.svg" alt="Lab validation pending">
   </p>
 </div>
 
