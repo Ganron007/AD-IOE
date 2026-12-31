@@ -28,10 +28,12 @@ func runU2U(args []string, stdout, stderr io.Writer) int {
 	opts := c.clientOptions()
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   capability("u2u", "Request a user-to-user Kerberos service ticket", "high"),
-		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun,
-		Targets: []string{strings.TrimSpace(c.auth.DC)}, Endpoints: []policy.Endpoint{kdcEndpoint(&c)}, Args: args,
+		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun, Gate: newGate(),
+		Targets: kerberosTargets(&c, strings.TrimSpace(c.auth.DC)), Endpoints: policy.KerberosKDCEndpoints(strings.TrimSpace(c.auth.DC), authRealmKDCs(c.auth)), Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		pinKDC(&opts, approved)
+		if err := pinKDC(&opts, approved, &c); err != nil {
+			return "", nil, err
+		}
 		msg, err := kerberos.U2UTicket(opts, *targetUser, c.realmValue(), *targetTGT, c.out)
 		if err != nil {
 			return "", nil, err
@@ -60,10 +62,12 @@ func runForward(args []string, stdout, stderr io.Writer) int {
 	opts := c.clientOptions()
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   capability("forward", "Request a forwarded Kerberos TGT", "high"),
-		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun,
-		Targets: []string{strings.TrimSpace(c.auth.DC)}, Endpoints: []policy.Endpoint{kdcEndpoint(&c)}, Args: args,
+		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun, Gate: newGate(),
+		Targets: kerberosTargets(&c, strings.TrimSpace(c.auth.DC)), Endpoints: policy.KerberosKDCEndpoints(strings.TrimSpace(c.auth.DC), authRealmKDCs(c.auth)), Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		pinKDC(&opts, approved)
+		if err := pinKDC(&opts, approved, &c); err != nil {
+			return "", nil, err
+		}
 		msg, err := kerberos.ForwardedTGT(opts, []string(addresses), c.out)
 		if err != nil {
 			return "", nil, err
@@ -92,10 +96,12 @@ func runProxy(args []string, stdout, stderr io.Writer) int {
 	opts := c.clientOptions()
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   capability("proxy", "Request a proxy Kerberos service ticket", "high"),
-		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun,
-		Targets: []string{strings.TrimSpace(c.auth.DC)}, Endpoints: []policy.Endpoint{kdcEndpoint(&c)}, Args: args,
+		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun, Gate: newGate(),
+		Targets: kerberosTargets(&c, strings.TrimSpace(c.auth.DC)), Endpoints: policy.KerberosKDCEndpoints(strings.TrimSpace(c.auth.DC), authRealmKDCs(c.auth)), Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		pinKDC(&opts, approved)
+		if err := pinKDC(&opts, approved, &c); err != nil {
+			return "", nil, err
+		}
 		msg, err := kerberos.ProxyTicket(opts, c.auth.SPN, []string(addresses), c.out)
 		if err != nil {
 			return "", nil, err
@@ -122,10 +128,12 @@ func runUnPAC(args []string, stdout, stderr io.Writer) int {
 	opts := c.clientOptions()
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   capability("unpac", "Run UnPAC-the-hash on a TGT", "high"),
-		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun,
-		Targets: []string{strings.TrimSpace(c.auth.DC)}, Endpoints: []policy.Endpoint{kdcEndpoint(&c)}, Args: args,
+		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun, Gate: newGate(),
+		Targets: kerberosTargets(&c, strings.TrimSpace(c.auth.DC)), Endpoints: policy.KerberosKDCEndpoints(strings.TrimSpace(c.auth.DC), authRealmKDCs(c.auth)), Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		pinKDC(&opts, approved)
+		if err := pinKDC(&opts, approved, &c); err != nil {
+			return "", nil, err
+		}
 		hashes, err := kerberos.UnPAC(opts)
 		if err != nil {
 			return "", nil, err

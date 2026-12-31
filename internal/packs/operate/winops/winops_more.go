@@ -130,11 +130,12 @@ func (c *hostCommon) targetEndpoint() policy.Endpoint {
 	return policy.Endpoint{Host: strings.TrimSpace(c.target), Port: port}
 }
 
-func pinnedFromApproved(approved []policy.Endpoint) (policy.Endpoint, error) {
-	if len(approved) == 0 {
-		return policy.Endpoint{}, fmt.Errorf("policy allowed target but returned no pinned endpoint")
+func pinnedFromApproved(approved []policy.Endpoint, host string, port int) (policy.Endpoint, error) {
+	pinned, ok := policy.FirstApprovedEndpoint(approved, host, port)
+	if !ok {
+		return policy.Endpoint{}, fmt.Errorf("policy allowed target %s:%d but returned no matching pinned endpoint", host, port)
 	}
-	return approved[0], nil
+	return pinned, nil
 }
 
 func coercionCallbackEndpoint(unc string) (policy.Endpoint, error) {
@@ -219,14 +220,15 @@ func runReg(args []string, stdout, stderr io.Writer) int {
 			return cli.ExitUsage
 		}
 	}
-	endpoints := []policy.Endpoint{c.targetEndpoint()}
+	targetEP := c.targetEndpoint()
+	endpoints := []policy.Endpoint{targetEP}
 	endpoints = append(endpoints, c.kerberosEndpoints()...)
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   c.capability("operate.winops.reg."+action, "Remote registry "+action, mutation, risk),
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun, Confirmed: c.confirmed,
 		Targets: []string{strings.TrimSpace(c.target)}, Endpoints: endpoints, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		pinned, perr := pinnedFromApproved(approved)
+		pinned, perr := pinnedFromApproved(approved, targetEP.Host, targetEP.Port)
 		if perr != nil {
 			return "", nil, perr
 		}
@@ -298,14 +300,15 @@ func runFile(args []string, stdout, stderr io.Writer) int {
 		mutation, risk = model.MutationDestructive, "high"
 	}
 	shareV, remoteV, localV, newV := *share, *remote, *local, *newPath
-	endpoints := []policy.Endpoint{c.targetEndpoint()}
+	targetEP := c.targetEndpoint()
+	endpoints := []policy.Endpoint{targetEP}
 	endpoints = append(endpoints, c.kerberosEndpoints()...)
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   c.capability("operate.winops.file."+action, "Remote file "+action, mutation, risk),
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun, Confirmed: c.confirmed,
 		Targets: []string{strings.TrimSpace(c.target)}, Endpoints: endpoints, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		pinned, perr := pinnedFromApproved(approved)
+		pinned, perr := pinnedFromApproved(approved, targetEP.Host, targetEP.Port)
 		if perr != nil {
 			return "", nil, perr
 		}
@@ -360,14 +363,15 @@ func runCoerce(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "error: invalid --path: %v\n", uncErr)
 		return cli.ExitUsage
 	}
-	endpoints := []policy.Endpoint{c.targetEndpoint(), callback}
+	targetEP := c.targetEndpoint()
+	endpoints := []policy.Endpoint{targetEP, callback}
 	endpoints = append(endpoints, c.kerberosEndpoints()...)
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   c.capability("operate.winops.coerce."+m, "Remote authentication coercion via "+strings.ToUpper(m), model.MutationWrite, "high"),
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun,
 		Targets: []string{strings.TrimSpace(c.target), callback.Host}, Endpoints: endpoints, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		pinned, perr := pinnedFromApproved(approved)
+		pinned, perr := pinnedFromApproved(approved, targetEP.Host, targetEP.Port)
 		if perr != nil {
 			return "", nil, perr
 		}
@@ -406,14 +410,15 @@ func runEventLog(args []string, stdout, stderr io.Writer) int {
 		return cli.ExitUsage
 	}
 	ch, backupV := *channel, *backup
-	endpoints := []policy.Endpoint{c.targetEndpoint()}
+	targetEP := c.targetEndpoint()
+	endpoints := []policy.Endpoint{targetEP}
 	endpoints = append(endpoints, c.kerberosEndpoints()...)
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   c.capability("operate.winops.eventlog.clear", "Clear a Windows event log", model.MutationDestructive, "high"),
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun, Confirmed: c.confirmed,
 		Targets: []string{strings.TrimSpace(c.target)}, Endpoints: endpoints, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		pinned, perr := pinnedFromApproved(approved)
+		pinned, perr := pinnedFromApproved(approved, targetEP.Host, targetEP.Port)
 		if perr != nil {
 			return "", nil, perr
 		}
@@ -482,7 +487,7 @@ func runRPCCall(args []string, stdout, stderr io.Writer) int {
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, Confirmed: c.confirmed, DryRun: c.dryRun,
 		Targets: []string{strings.TrimSpace(c.target)}, Endpoints: endpoints, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		pinned, perr := pinnedFromApproved(approved)
+		pinned, perr := pinnedFromApproved(approved, endpoint.Host, endpoint.Port)
 		if perr != nil {
 			return "", nil, perr
 		}
@@ -626,14 +631,15 @@ func runAdminRPC(args []string, stdout, stderr io.Writer) int {
 		return cli.ExitUsage
 	}
 	pipe, opnumV := meta.Pipes[0], uint16(*opnum)
-	endpoints := []policy.Endpoint{c.targetEndpoint()}
+	targetEP := c.targetEndpoint()
+	endpoints := []policy.Endpoint{targetEP}
 	endpoints = append(endpoints, c.kerberosEndpoints()...)
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   c.capability("operate.winops.admin.rpc", "Admin interface raw invocation: "+meta.Name, model.MutationDestructive, "critical"),
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, Confirmed: c.confirmed, DryRun: c.dryRun,
 		Targets: []string{strings.TrimSpace(c.target)}, Endpoints: endpoints, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		pinned, perr := pinnedFromApproved(approved)
+		pinned, perr := pinnedFromApproved(approved, targetEP.Host, targetEP.Port)
 		if perr != nil {
 			return "", nil, perr
 		}

@@ -148,7 +148,7 @@ func runService(args []string, stdout, stderr io.Writer) int {
 	endpoints := []policy.Endpoint{{Host: targetHost, Port: targetPort}}
 	endpoints = append(endpoints, kerberosPolicyEndpoints(auth, targetHost)...)
 	return oprun.ExecutePinned(oprun.Spec{Capability: capability, WorkspaceDir: *wsDir, Authorized: *authorized, DryRun: *dryRun, Confirmed: *confirmed, Targets: []string{targetHost}, Endpoints: endpoints, Args: args}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		pinned, perr := pinnedFromApproved(approved)
+		pinned, perr := pinnedFromApproved(approved, targetHost, targetPort)
 		if perr != nil {
 			return "", nil, perr
 		}
@@ -218,7 +218,7 @@ func runTask(args []string, stdout, stderr io.Writer) int {
 	endpoints := []policy.Endpoint{{Host: targetHost, Port: targetPort}}
 	endpoints = append(endpoints, kerberosPolicyEndpoints(auth, targetHost)...)
 	return oprun.ExecutePinned(oprun.Spec{Capability: capability, WorkspaceDir: *wsDir, Authorized: *authorized, DryRun: *dryRun, Confirmed: *confirmed, Targets: []string{targetHost}, Endpoints: endpoints, Args: args}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		pinned, perr := pinnedFromApproved(approved)
+		pinned, perr := pinnedFromApproved(approved, targetHost, targetPort)
 		if perr != nil {
 			return "", nil, perr
 		}
@@ -290,7 +290,7 @@ func runExec(args []string, stdout, stderr io.Writer) int {
 		Capability: capability, WorkspaceDir: *wsDir, Authorized: *authorized, DryRun: *dryRun,
 		Targets: []string{targetHost}, Endpoints: endpoints, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		pinned, perr := pinnedFromApproved(approved)
+		pinned, perr := pinnedFromApproved(approved, targetHost, targetPort)
 		if perr != nil {
 			return "", nil, perr
 		}

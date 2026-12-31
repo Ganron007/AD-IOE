@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -180,40 +181,75 @@ func ntHashOnly(hashes string) string {
 	return h
 }
 
-func (c *commonFlags) clientOptions() kerberos.ClientOptions {
-	realmKDCs := make(map[string]string, len(c.auth.RealmKDCs))
-	for realm, kdc := range c.auth.RealmKDCs {
-		realmKDCs[realm] = kdc
+// newGate builds the policy gate used by kerbops; tests replace it with a fake
+// resolver so default tests perform no DNS I/O.
+var newGate = func() *policy.Gate { return &policy.Gate{} }
+
+func authRealmKDCs(a cli.AuthFlags) map[string]string {
+	if len(a.RealmKDCs) == 0 {
+		return nil
 	}
+	out := make(map[string]string, len(a.RealmKDCs))
+	for realm, kdc := range a.RealmKDCs {
+		out[strings.ToUpper(strings.TrimSpace(realm))] = strings.TrimSpace(kdc)
+	}
+	return out
+}
+
+func kerberosTargets(c *commonFlags, primary ...string) []string {
+	out := make([]string, 0, len(primary)+1+len(c.auth.RealmKDCs))
+	seen := map[string]bool{}
+	add := func(value string) {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			return
+		}
+		key := strings.ToLower(value)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, value)
+	}
+	for _, value := range primary {
+		add(value)
+	}
+	add(c.auth.DC)
+	realms := make([]string, 0, len(c.auth.RealmKDCs))
+	for realm := range c.auth.RealmKDCs {
+		realms = append(realms, realm)
+	}
+	sort.Strings(realms)
+	for _, realm := range realms {
+		add(c.auth.RealmKDCs[realm])
+	}
+	return out
+}
+
+func (c *commonFlags) clientOptions() kerberos.ClientOptions {
 	return kerberos.ClientOptions{
 		Username: c.auth.User, Realm: c.realmValue(), KDC: strings.TrimSpace(c.auth.DC),
 		Password: c.auth.Password, NTHashHex: ntHashOnly(c.auth.Hashes), AESKeyHex: c.auth.AESKey,
 		KeytabPath: c.auth.Keytab, CCachePath: c.auth.CCache, KirbiPath: c.auth.Kirbi, PreferRC4: c.preferRC4,
 		PKINITCertPath: c.auth.PKINITCert, PKINITKeyPath: c.auth.PKINITKey,
 		PKINITKDCCertPath: c.auth.PKINITKDCCert, PKINITAnchorPaths: []string(c.auth.PKINITCAs),
-		PKINITInsecure: c.auth.PKINITInsecure, RealmKDCs: realmKDCs,
+		PKINITInsecure: c.auth.PKINITInsecure, RealmKDCs: authRealmKDCs(c.auth),
 		FAST: c.fast, FASTArmorCCache: c.fastArmor, Postdate: c.postdate, NoPAC: c.noPAC,
 	}
 }
 
-// pinKDC applies the policy-pinned KDC endpoint and a resolver limited to
-// pinned home/cross-realm mappings (no unpinned DNS SRV lookups).
-func pinKDC(opts *kerberos.ClientOptions, approved []policy.Endpoint) {
-	if host := approvedHost(approved); host != "" {
-		opts.KDC = host
+// pinKDC applies policy-pinned home and cross-realm KDC IPs and a resolver
+// limited to those pinned mappings (no unpinned DNS SRV lookups). It fails
+// closed if any requested KDC endpoint is not present in the approval.
+func pinKDC(opts *kerberos.ClientOptions, approved []policy.Endpoint, c *commonFlags) error {
+	binding, err := policy.PinKerberosKDC(approved, strings.TrimSpace(c.auth.DC), authRealmKDCs(c.auth))
+	if err != nil {
+		return err
 	}
+	opts.KDC = binding.Home
+	opts.RealmKDCs = binding.Realms
 	opts.KDCResolver = kerberos.PinnedKDCResolver(opts.Realm, opts.KDC, opts.RealmKDCs)
-}
-
-func kdcEndpoint(c *commonFlags) policy.Endpoint {
-	return policy.Endpoint{Host: strings.TrimSpace(c.auth.DC), Port: 88}
-}
-
-func approvedHost(approved []policy.Endpoint) string {
-	if len(approved) == 0 {
-		return ""
-	}
-	return approved[0].DialHost()
+	return nil
 }
 
 func capability(cmd, summary, risk string) policy.Capability {
@@ -258,10 +294,12 @@ func runGetTGT(args []string, stdout, stderr io.Writer) int {
 	out := c.out
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   capability("gettgt", "Request a Kerberos TGT", "medium"),
-		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun,
-		Targets: []string{strings.TrimSpace(c.auth.DC)}, Endpoints: []policy.Endpoint{kdcEndpoint(&c)}, Args: args,
+		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun, Gate: newGate(),
+		Targets: kerberosTargets(&c, strings.TrimSpace(c.auth.DC)), Endpoints: policy.KerberosKDCEndpoints(strings.TrimSpace(c.auth.DC), authRealmKDCs(c.auth)), Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		pinKDC(&opts, approved)
+		if err := pinKDC(&opts, approved, &c); err != nil {
+			return "", nil, err
+		}
 		msg, err := kerberos.GetTGT(opts, out)
 		if err != nil {
 			return "", nil, err
@@ -299,10 +337,12 @@ func runGetST(args []string, stdout, stderr io.Writer) int {
 	spn, out := c.auth.SPN, c.out
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   capability("getst", "Request a Kerberos service ticket", "medium"),
-		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun,
-		Targets: []string{strings.TrimSpace(c.auth.DC)}, Endpoints: []policy.Endpoint{kdcEndpoint(&c)}, Args: args,
+		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun, Gate: newGate(),
+		Targets: kerberosTargets(&c, strings.TrimSpace(c.auth.DC)), Endpoints: policy.KerberosKDCEndpoints(strings.TrimSpace(c.auth.DC), authRealmKDCs(c.auth)), Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		pinKDC(&opts, approved)
+		if err := pinKDC(&opts, approved, &c); err != nil {
+			return "", nil, err
+		}
 		msg, err := kerberos.GetST(opts, spn, out)
 		if err != nil {
 			return "", nil, err
@@ -331,10 +371,12 @@ func runRenew(args []string, stdout, stderr io.Writer) int {
 	opts := c.clientOptions()
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   capability("renew", "Renew a Kerberos TGT", "medium"),
-		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun,
-		Targets: []string{strings.TrimSpace(c.auth.DC)}, Endpoints: []policy.Endpoint{kdcEndpoint(&c)}, Args: args,
+		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun, Gate: newGate(),
+		Targets: kerberosTargets(&c, strings.TrimSpace(c.auth.DC)), Endpoints: policy.KerberosKDCEndpoints(strings.TrimSpace(c.auth.DC), authRealmKDCs(c.auth)), Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		pinKDC(&opts, approved)
+		if err := pinKDC(&opts, approved, &c); err != nil {
+			return "", nil, err
+		}
 		msg, err := kerberos.RenewTGT(opts)
 		if err != nil {
 			return "", nil, err
@@ -356,10 +398,12 @@ func runValidate(args []string, stdout, stderr io.Writer) int {
 	opts := c.clientOptions()
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   capability("validate", "Validate a Kerberos TGT", "low"),
-		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun,
-		Targets: []string{strings.TrimSpace(c.auth.DC)}, Endpoints: []policy.Endpoint{kdcEndpoint(&c)}, Args: args,
+		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun, Gate: newGate(),
+		Targets: kerberosTargets(&c, strings.TrimSpace(c.auth.DC)), Endpoints: policy.KerberosKDCEndpoints(strings.TrimSpace(c.auth.DC), authRealmKDCs(c.auth)), Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		pinKDC(&opts, approved)
+		if err := pinKDC(&opts, approved, &c); err != nil {
+			return "", nil, err
+		}
 		msg, err := kerberos.ValidateTGT(opts)
 		if err != nil {
 			return "", nil, err
@@ -385,10 +429,12 @@ func runS4U2Self(args []string, stdout, stderr io.Writer) int {
 	realm := c.realmValue()
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   capability("s4u2self", "Request a service ticket on behalf of another user (S4U2Self)", "high"),
-		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun,
-		Targets: []string{strings.TrimSpace(c.auth.DC)}, Endpoints: []policy.Endpoint{kdcEndpoint(&c)}, Args: args,
+		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun, Gate: newGate(),
+		Targets: kerberosTargets(&c, strings.TrimSpace(c.auth.DC)), Endpoints: policy.KerberosKDCEndpoints(strings.TrimSpace(c.auth.DC), authRealmKDCs(c.auth)), Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		pinKDC(&opts, approved)
+		if err := pinKDC(&opts, approved, &c); err != nil {
+			return "", nil, err
+		}
 		msg, raw, err := kerberos.S4U2SelfTicket(opts, user, realm)
 		if err != nil {
 			return "", nil, err
@@ -422,10 +468,12 @@ func runS4U2Proxy(args []string, stdout, stderr io.Writer) int {
 	user, spn, realm := *imp, c.auth.SPN, c.realmValue()
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   capability("s4u2proxy", "Request a service ticket via S4U2Self + S4U2Proxy", "high"),
-		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun,
-		Targets: []string{strings.TrimSpace(c.auth.DC)}, Endpoints: []policy.Endpoint{kdcEndpoint(&c)}, Args: args,
+		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun, Gate: newGate(),
+		Targets: kerberosTargets(&c, strings.TrimSpace(c.auth.DC)), Endpoints: policy.KerberosKDCEndpoints(strings.TrimSpace(c.auth.DC), authRealmKDCs(c.auth)), Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		pinKDC(&opts, approved)
+		if err := pinKDC(&opts, approved, &c); err != nil {
+			return "", nil, err
+		}
 		msg, raw, err := kerberos.S4U2ProxyTicket(opts, user, realm, spn)
 		if err != nil {
 			return "", nil, err
@@ -531,10 +579,12 @@ func runForge(args []string, stdout, stderr io.Writer) int {
 	opts := c.clientOptions()
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   capability("forge."+kind, "Forge a "+kind+" Kerberos ticket", "high"),
-		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun,
-		Targets: []string{target}, Endpoints: []policy.Endpoint{kdcEndpoint(&c)}, Args: args,
+		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun, Gate: newGate(),
+		Targets: kerberosTargets(&c, target), Endpoints: policy.KerberosKDCEndpoints(strings.TrimSpace(c.auth.DC), authRealmKDCs(c.auth)), Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		pinKDC(&opts, approved)
+		if err := pinKDC(&opts, approved, &c); err != nil {
+			return "", nil, err
+		}
 		var (
 			msg string
 			err error
@@ -634,12 +684,14 @@ func runASREPRoast(args []string, stdout, stderr io.Writer) int {
 	user, realm, kdc, format := c.auth.User, c.realmValue(), strings.TrimSpace(c.auth.DC), c.format
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   capability("asreproast", "AS-REP roast a user without Kerberos pre-authentication", "high"),
-		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun,
-		Targets: []string{kdc}, Endpoints: []policy.Endpoint{kdcEndpoint(&c)}, Args: args,
+		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun, Gate: newGate(),
+		Targets: kerberosTargets(&c, kdc), Endpoints: policy.KerberosKDCEndpoints(strings.TrimSpace(c.auth.DC), authRealmKDCs(c.auth)), Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		if host := approvedHost(approved); host != "" {
-			kdc = host
+		pinned, ok := policy.FirstApprovedEndpoint(approved, kdc, 88)
+		if !ok {
+			return "", nil, fmt.Errorf("policy allowed target but returned no pinned KDC endpoint")
 		}
+		kdc = pinned.DialHost()
 		hash, err := kerberos.ASREPRoast(user, realm, kdc, format)
 		if err != nil {
 			return "", nil, err
@@ -675,10 +727,12 @@ func runKerberoast(args []string, stdout, stderr io.Writer) int {
 	spn, format := c.auth.SPN, c.format
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   capability("kerberoast", "Kerberoast a service principal name", "high"),
-		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun,
-		Targets: []string{strings.TrimSpace(c.auth.DC)}, Endpoints: []policy.Endpoint{kdcEndpoint(&c)}, Args: args,
+		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun, Gate: newGate(),
+		Targets: kerberosTargets(&c, strings.TrimSpace(c.auth.DC)), Endpoints: policy.KerberosKDCEndpoints(strings.TrimSpace(c.auth.DC), authRealmKDCs(c.auth)), Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		pinKDC(&opts, approved)
+		if err := pinKDC(&opts, approved, &c); err != nil {
+			return "", nil, err
+		}
 		hash, err := kerberos.Kerberoast(opts, spn, format)
 		if err != nil {
 			return "", nil, err

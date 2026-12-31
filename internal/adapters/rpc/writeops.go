@@ -17,6 +17,8 @@ import (
 	"github.com/TheManticoreProject/Manticore/network/dcerpc/ms-protocols/msproto"
 	"github.com/TheManticoreProject/Manticore/network/dcerpc/ndr"
 	"github.com/TheManticoreProject/Manticore/network/dcerpc/syntax"
+	"github.com/TheManticoreProject/Manticore/network/dcerpc/v5/pdu"
+	kerberosv5 "github.com/TheManticoreProject/Manticore/network/kerberos/v5"
 	"github.com/TheManticoreProject/Manticore/windows/credentials"
 	"github.com/TheManticoreProject/Manticore/windows/guid"
 	mseven6 "github.com/TheManticoreProject/Manticore/windows/protocols/ms-even6"
@@ -213,7 +215,7 @@ func InvokeRawTransport(opts HostOpsOptions, transportName, uuid string, major, 
 				}
 				spn = "host/" + targetName
 			}
-			binder = &msproto.TCPBinder{Host: opts.Host, Port: opts.Port, Timeout: 10 * time.Second, Kerberos: kc, SPN: spn}
+			binder = newKerberosTCPBinder(opts.Host, opts.Port, kc, spn)
 		} else {
 			creds, cerr := credentials.NewCredentials(opts.Domain, opts.User, opts.Password, opts.Hashes)
 			if cerr != nil {
@@ -229,6 +231,21 @@ func InvokeRawTransport(opts HostOpsOptions, transportName, uuid string, major, 
 		return rpcClient.Call(opnum, stub)
 	default:
 		return nil, fmt.Errorf("rpc: unsupported raw RPC transport %q (valid: smb, tcp)", transportName)
+	}
+}
+
+// newKerberosTCPBinder builds the Kerberos ncacn_ip_tcp binder. DCE/RPC
+// Kerberos authentication requires an explicit non-zero auth level; packet
+// privacy matches msproto.NewTCPBinder's NTLM default and Manticore's
+// SetAuthKerberos expectation.
+func newKerberosTCPBinder(host string, port int, kc *kerberosv5.KerberosClient, spn string) *msproto.TCPBinder {
+	return &msproto.TCPBinder{
+		Host:      host,
+		Port:      port,
+		Timeout:   10 * time.Second,
+		AuthLevel: pdu.AuthLevelPktPrivacy,
+		Kerberos:  kc,
+		SPN:       spn,
 	}
 }
 

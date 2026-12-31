@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"github.com/Ganron007/AD-IOE/internal/adapters/directory"
@@ -181,6 +182,40 @@ func pinAuthKerberos(a cli.AuthFlags, approved []policy.Endpoint, targetHost str
 	return a, nil
 }
 
+// saveVaultSecrets is a test seam for the shadowcred auth vault batch;
+// production uses cli.SaveVaultSecrets, which prompts once per invocation.
+var saveVaultSecrets = cli.SaveVaultSecrets
+
+func shadowCredAuthSecretEntries(ntHash, ccachePath string) (map[string][]byte, error) {
+	entries := map[string][]byte{"adops/shadowcred.nt_hash": []byte(ntHash + "\n")}
+	if strings.TrimSpace(ccachePath) != "" {
+		raw, err := os.ReadFile(ccachePath)
+		if err != nil {
+			return nil, fmt.Errorf("vault: read %s: %w", ccachePath, err)
+		}
+		entries["adops/shadowcred.ccache"] = raw
+	}
+	return entries, nil
+}
+
+func saveShadowCredAuthSecrets(w *corews.Workspace, ntHash, ccachePath string, stderr io.Writer) ([]string, error) {
+	if !cli.ActiveGlobal().SaveSecrets {
+		return nil, nil
+	}
+	if w == nil {
+		return nil, fmt.Errorf("vault: workspace is required")
+	}
+	entries, err := shadowCredAuthSecretEntries(ntHash, ccachePath)
+	if err != nil {
+		return nil, err
+	}
+	path, err := saveVaultSecrets(w, entries, stderr)
+	if err != nil {
+		return nil, fmt.Errorf("vault: %w", err)
+	}
+	return []string{path}, nil
+}
+
 func (c *common) ldapConnectOptions(dialHost string, approved []policy.Endpoint) (directory.ConnectOptions, error) {
 	opts := directory.ConnectOptions{
 		Host: strings.TrimSpace(c.auth.DC), DialHost: dialHost, Port: c.port, Domain: c.auth.Domain, User: c.auth.User,
@@ -231,25 +266,30 @@ func kerberosOptionsFromAuth(a cli.AuthFlags, realm, kdc string) kerberos.Client
 	}
 }
 
-func (c *common) connectLDAPPinned(approved []policy.Endpoint) (*directory.Client, error) {
-	dialHost := ""
+func (c *common) ldapDialHostFromApproved(approved []policy.Endpoint) (string, error) {
+	targetEP := c.ldapEndpoint()
+	pinned, ok := policy.FirstApprovedEndpoint(approved, targetEP.Host, targetEP.Port)
+	if !ok {
+		return "", fmt.Errorf("policy allowed LDAP target %s:%d but returned no matching pinned endpoint", targetEP.Host, targetEP.Port)
+	}
 	if (!c.auth.LDAPS && !c.auth.StartTLS) || c.auth.Insecure {
-		if host := approvedHost(approved, ""); host != strings.TrimSpace(c.auth.DC) {
-			dialHost = host
+		if host := pinned.DialHost(); host != strings.TrimSpace(c.auth.DC) {
+			return host, nil
 		}
+	}
+	return "", nil
+}
+
+func (c *common) connectLDAPPinned(approved []policy.Endpoint) (*directory.Client, error) {
+	dialHost, err := c.ldapDialHostFromApproved(approved)
+	if err != nil {
+		return nil, err
 	}
 	opts, err := c.ldapConnectOptions(dialHost, approved)
 	if err != nil {
 		return nil, err
 	}
 	return directory.Connect(opts)
-}
-
-func approvedHost(approved []policy.Endpoint, fallback string) string {
-	if len(approved) == 0 {
-		return fallback
-	}
-	return approved[0].DialHost()
 }
 
 func endpointFor(host string, port int, defaultPort int) policy.Endpoint {

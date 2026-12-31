@@ -3,6 +3,7 @@ package adops
 import (
 	"context"
 	"net"
+	"net/netip"
 	"testing"
 
 	"github.com/Ganron007/AD-IOE/internal/cli"
@@ -89,5 +90,35 @@ func TestAdopsLDAPAndHostOptionsPinKDC(t *testing.T) {
 	hostOpts.KDC = binding.Home
 	if hostOpts.ServerName != "member.lab.test" || hostOpts.Host != "10.0.0.30" || hostOpts.KDC != "10.0.0.10" {
 		t.Fatalf("member host options = %+v", hostOpts)
+	}
+}
+
+func TestAdopsLDAPDialHostSelectsExactEndpointRegardlessOfOrder(t *testing.T) {
+	c := common{auth: cli.AuthFlags{DC: "dc01.lab.test", Domain: "lab.test", User: "alice", Password: "pw"}}
+	endpoints := []policy.Endpoint{
+		{Host: "dc01.lab.test", Port: 88, Addr: netip.MustParseAddr("10.0.0.10")},
+		{Host: "callback.lab.test", Port: 445, Addr: netip.MustParseAddr("10.0.0.20")},
+		{Host: "dc01.lab.test", Port: 636, Addr: netip.MustParseAddr("10.0.0.40")},
+		{Host: "dc01.lab.test", Port: 389, Addr: netip.MustParseAddr("10.0.0.30")},
+	}
+	host, err := c.ldapDialHostFromApproved(endpoints)
+	if err != nil {
+		t.Fatalf("ldapDialHostFromApproved: %v", err)
+	}
+	if host != "10.0.0.30" {
+		t.Fatalf("dial host = %q, want LDAP target 10.0.0.30 (not KDC/callback)", host)
+	}
+	if _, err := c.ldapDialHostFromApproved(endpoints[:2]); err == nil {
+		t.Fatal("missing LDAP target endpoint must fail closed")
+	}
+	// Verified TLS still requires the approved target to exist but must keep
+	// dialing the logical hostname.
+	c.auth.LDAPS = true
+	host, err = c.ldapDialHostFromApproved(endpoints)
+	if err != nil || host != "" {
+		t.Fatalf("LDAPS logical dial host = %q err=%v, want empty/nil", host, err)
+	}
+	if _, err := c.ldapDialHostFromApproved(endpoints[:2]); err == nil {
+		t.Fatal("LDAPS missing LDAP target endpoint must fail closed")
 	}
 }
