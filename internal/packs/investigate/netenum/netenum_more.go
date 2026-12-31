@@ -60,11 +60,11 @@ func runSMBSessions(args []string, stdout, stderr io.Writer) int {
 		return cli.ExitUsage
 	}
 	host := fs.Arg(0)
-	w, pinned, code := gate("sessions", wsDir, host, *port, args, stderr)
+	w, pinned, pinnedAuth, code := gate("sessions", wsDir, host, *port, auth, args, stderr)
 	if code != cli.ExitOK {
 		return code
 	}
-	sessions, err := smb.ListSessions(pinned.DialHost(), *port, smbCredentials(auth, host), timeout)
+	sessions, err := smb.ListSessions(pinned.DialHost(), *port, smbCredentials(pinnedAuth, host), timeout)
 	if err != nil {
 		auditReadFailure(w, "sessions", host, args, stderr)
 		fmt.Fprintf(stderr, "error: %v\n", err)
@@ -101,11 +101,11 @@ func runSMBStat(args []string, stdout, stderr io.Writer) int {
 		return cli.ExitUsage
 	}
 	host, share, remote := fs.Arg(0), fs.Arg(1), fs.Arg(2)
-	w, pinned, code := gate("stat", wsDir, host, *port, args, stderr)
+	w, pinned, pinnedAuth, code := gate("stat", wsDir, host, *port, auth, args, stderr)
 	if code != cli.ExitOK {
 		return code
 	}
-	info, err := smb.StatFile(pinned.DialHost(), *port, smbCredentials(auth, host), share, remote, timeout)
+	info, err := smb.StatFile(pinned.DialHost(), *port, smbCredentials(pinnedAuth, host), share, remote, timeout)
 	if err != nil {
 		auditReadFailure(w, "stat", host, args, stderr)
 		fmt.Fprintf(stderr, "error: %v\n", err)
@@ -259,11 +259,11 @@ func runRPCRead(args []string, cmd, usageLine string, minArgs, maxArgs int, stdo
 		return cli.ExitUsage
 	}
 	host := fs.Arg(0)
-	w, pinned, code := gate("rpc."+cmd, wsDir, host, *port, args, stderr)
+	w, pinned, pinnedAuth, code := gate("rpc."+cmd, wsDir, host, *port, auth, args, stderr)
 	if code != cli.ExitOK {
 		return code
 	}
-	opts := rpcReadOptions{Host: pinned.DialHost(), ServerName: host, Auth: auth, Port: *port, Timeout: timeout, AsJSON: *asJSON, Out: *out, Query: *query, Root: *root, Zone: *zone, Node: *node, Kind: *kind, Share: *share, SID: *sid, Limit: *limit}
+	opts := rpcReadOptions{Host: pinned.DialHost(), ServerName: host, Auth: pinnedAuth, Port: *port, Timeout: timeout, AsJSON: *asJSON, Out: *out, Query: *query, Root: *root, Zone: *zone, Node: *node, Kind: *kind, Share: *share, SID: *sid, Limit: *limit}
 	value, err := fn(opts, fs.Args())
 	if err != nil {
 		auditReadFailure(w, "rpc."+cmd, host, args, stderr)

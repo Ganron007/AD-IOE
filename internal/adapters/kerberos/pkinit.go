@@ -2,14 +2,12 @@ package kerberos
 
 import (
 	"crypto/rsa"
-	"crypto/x509"
 	"encoding/hex"
-	"encoding/pem"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
+	"github.com/Ganron007/AD-IOE/internal/adapters/kerberos/auth"
 	"github.com/Ganron007/AD-IOE/internal/core/fsutil"
 	mkerberos "github.com/TheManticoreProject/Manticore/network/kerberos/v5"
 )
@@ -214,106 +212,15 @@ func PKINITGetTGT(opts PKINITOptions) (ntHashHex string, err error) {
 }
 
 func configurePKINITTrust(kc *mkerberos.KerberosClient, opts PKINITOptions) error {
-	if kc == nil {
-		return fmt.Errorf("kerberos: PKINIT client is required")
-	}
-	if opts.InsecureSkipKDCVerification && (strings.TrimSpace(opts.KDCCertPath) != "" || len(opts.KDCAnchorPaths) > 0) {
-		return fmt.Errorf("kerberos: --insecure-pkinit cannot be combined with PKINIT KDC trust anchors")
-	}
-	hasTrustAnchor := false
-	if strings.TrimSpace(opts.KDCCertPath) != "" {
-		certs, err := loadPEMCertificates(opts.KDCCertPath)
-		if err != nil {
-			return fmt.Errorf("kerberos: load PKINIT KDC certificate: %w", err)
-		}
-		if len(certs) != 1 {
-			return fmt.Errorf("kerberos: PKINIT KDC certificate file must contain exactly one certificate")
-		}
-		kc.WithPKINITKDCCert(certs[0].Raw)
-		hasTrustAnchor = true
-	}
-	for _, path := range opts.KDCAnchorPaths {
-		certs, err := loadPEMCertificates(path)
-		if err != nil {
-			return fmt.Errorf("kerberos: load PKINIT CA certificate: %w", err)
-		}
-		kc.WithPKINITAnchors(certs...)
-		hasTrustAnchor = true
-	}
-	if opts.InsecureSkipKDCVerification {
-		kc.InsecureSkipPKINITKDCSignatureCheck()
-		return nil
-	}
-	if !hasTrustAnchor {
-		return fmt.Errorf("kerberos: PKINIT requires --pkinit-kdc-cert, --pkinit-ca, or explicit --insecure-pkinit")
-	}
-	return nil
-}
-
-func loadPEMCertificates(path string) ([]*x509.Certificate, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	var certs []*x509.Certificate
-	for len(data) > 0 {
-		block, rest := pem.Decode(data)
-		if block == nil {
-			break
-		}
-		data = rest
-		if block.Type != "CERTIFICATE" {
-			continue
-		}
-		cert, err := x509.ParseCertificate(block.Bytes)
-		if err != nil {
-			return nil, err
-		}
-		certs = append(certs, cert)
-	}
-	if len(certs) == 0 {
-		return nil, fmt.Errorf("no PEM certificates found")
-	}
-	return certs, nil
+	return auth.ConfigurePKINITTrust(kc, auth.PKINITTrustOptions{
+		KDCCertPath:                 opts.KDCCertPath,
+		KDCAnchorPaths:              opts.KDCAnchorPaths,
+		InsecureSkipKDCVerification: opts.InsecureSkipKDCVerification,
+	})
 }
 
 func loadCertAndKey(certPath, keyPath string) ([]byte, *rsa.PrivateKey, error) {
-	if strings.TrimSpace(certPath) == "" || strings.TrimSpace(keyPath) == "" {
-		return nil, nil, fmt.Errorf("kerberos: certificate and key paths are required")
-	}
-	certPEM, err := os.ReadFile(certPath)
-	if err != nil {
-		return nil, nil, fmt.Errorf("kerberos: read certificate: %w", err)
-	}
-	block, _ := pem.Decode(certPEM)
-	if block == nil {
-		return nil, nil, fmt.Errorf("kerberos: certificate PEM decode failed")
-	}
-	cert, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		return nil, nil, fmt.Errorf("kerberos: parse certificate: %w", err)
-	}
-	keyPEM, err := os.ReadFile(keyPath)
-	if err != nil {
-		return nil, nil, fmt.Errorf("kerberos: read private key: %w", err)
-	}
-	kb, _ := pem.Decode(keyPEM)
-	if kb == nil {
-		return nil, nil, fmt.Errorf("kerberos: private key PEM decode failed")
-	}
-	var key *rsa.PrivateKey
-	if k, err := x509.ParsePKCS1PrivateKey(kb.Bytes); err == nil {
-		key = k
-	} else if k2, err2 := x509.ParsePKCS8PrivateKey(kb.Bytes); err2 == nil {
-		rk, ok := k2.(*rsa.PrivateKey)
-		if !ok {
-			return nil, nil, fmt.Errorf("kerberos: private key is not RSA")
-		}
-		key = rk
-	} else {
-		return nil, nil, fmt.Errorf("kerberos: parse private key: %w", err)
-	}
-	return cert.Raw, key, nil
+	return auth.LoadCertAndKey(certPath, keyPath)
 }
 
 // RenewTGT obtains/uses a TGT and renews it.

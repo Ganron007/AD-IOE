@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	adkerb "github.com/Ganron007/AD-IOE/internal/adapters/kerberos"
+	adkerb "github.com/Ganron007/AD-IOE/internal/adapters/kerberos/auth"
 	msdrsr "github.com/TheManticoreProject/Manticore/network/dcerpc/ms-protocols/ms-drsr"
 	"github.com/TheManticoreProject/Manticore/windows/credentials"
 

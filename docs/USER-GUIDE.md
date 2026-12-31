@@ -1,7 +1,7 @@
 # AD-IOE User Guide
 
 - **Product:** AD-IOE (`ADIOE` — AD Investigate · Operate · Emulate)
-- **Updated:** 2026-12-30
+- **Updated:** 2027-01-01
 - **Status:** pre-release; v1.0 implementation plus third-pass, Phase 1, and Pre-Test Batch A/B hardening are complete; live AD/KDC/CA/SMB validation still requires an authorized lab.
 
 This guide describes installation, workspace setup, safety rules, target authorization, all 14
@@ -99,7 +99,10 @@ Live authorization is centralized in `internal/core/policy`:
 **Pinned paths:** all `netenum` SMB/RPC reads, all `winops` host commands (including coercion
 callback validation), `adops`, `kerbops`, `adcsops`, relay/poison/decoy listener endpoints, and
 `adsnap` plain LDAP/Kerberos LDAP (preserving the logical hostname for Kerberos SPN and NTLM
-TargetName).
+TargetName). When `-k/--kerberos` is used in `adsnap`, `netenum`, `adops`, `adcsops`, or `winops`,
+the home KDC port 88 (and any explicit `--realm-kdc` hosts on port 88) is authorized and dialed
+at its pinned address while logical hostnames remain in SPNs; if the workspace scope restricts
+ports, include `88` there for Kerberos operations.
 
 **Validated but not yet pinned:** verified LDAPS/StartTLS resolves and validates addresses at
 authorization time but still dials by logical hostname because the vendored LDAP/TLS client derives

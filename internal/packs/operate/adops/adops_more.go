@@ -116,18 +116,32 @@ func runShadowCredAuth(args []string, stdout, stderr io.Writer) int {
 		return cli.ExitUsage
 	}
 	dn, kdc := *target, strings.TrimSpace(c.auth.DC)
+	endpoints := []policy.Endpoint{c.ldapEndpoint()}
+	if action == "auth" {
+		var realms map[string]string
+		if c.auth.Kerberos {
+			realms = authRealmKDCs(c.auth)
+		}
+		endpoints = append(endpoints, policy.KerberosKDCEndpoints(logicalKDCHost(c.auth, kdc), realms)...)
+	} else if c.auth.Kerberos {
+		endpoints = append(endpoints, policy.KerberosKDCEndpoints(logicalKDCHost(c.auth, kdc), authRealmKDCs(c.auth))...)
+	}
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   capability("operate.adops.shadowcred."+action, "Shadow credential "+action, "high", model.MutationWrite),
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun,
-		Targets: []string{kdc}, Endpoints: []policy.Endpoint{c.ldapEndpoint(), endpointFor(kdc, 0, 88)}, Args: args,
+		Targets: []string{kdc}, Endpoints: endpoints, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
 		realm := strings.ToUpper(strings.TrimSpace(c.auth.Domain))
 		if action == "auth" {
 			if err := parseCertificatePEM(*certPath); err != nil {
 				return "", nil, fmt.Errorf("validate certificate: %w", err)
 			}
+			binding, berr := policy.PinKerberosKDC(approved, logicalKDCHost(c.auth, kdc), nil)
+			if berr != nil {
+				return "", nil, berr
+			}
 			hash, err := kerberos.PKINITGetTGT(kerberos.PKINITOptions{
-				Username: accountName, Realm: realm, KDC: approvedHost(approved, kdc), CertPath: *certPath, KeyPath: *keyPath, OutCCache: c.auth.CCache,
+				Username: accountName, Realm: realm, KDC: binding.Home, CertPath: *certPath, KeyPath: *keyPath, OutCCache: c.auth.CCache,
 				KDCCertPath: c.auth.PKINITKDCCert, KDCAnchorPaths: []string(c.auth.PKINITCAs), InsecureSkipKDCVerification: c.auth.PKINITInsecure,
 			})
 			if err != nil {
@@ -235,10 +249,12 @@ func runACLOps(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	kdc, dn, trustee := strings.TrimSpace(c.auth.DC), *target, *sid
+	endpoints := []policy.Endpoint{c.ldapEndpoint()}
+	endpoints = append(endpoints, kerberosPolicyEndpoints(c.auth, kdc)...)
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   capability("operate.adops.acl."+action, "AD ACL "+action, risk, mutation),
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun,
-		Confirmed: confirmed && c.confirmed, Targets: []string{kdc}, Endpoints: []policy.Endpoint{c.ldapEndpoint()}, Args: args,
+		Confirmed: confirmed && c.confirmed, Targets: []string{kdc}, Endpoints: endpoints, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
 		client, err := c.connectLDAPPinned(approved)
 		if err != nil {
@@ -306,12 +322,26 @@ func runBackupKey(args []string, stdout, stderr io.Writer) int {
 	}
 	kdc := strings.TrimSpace(c.auth.DC)
 	opts := hostOpsFromAuth(c.auth, kdc)
+	endpoints := []policy.Endpoint{endpointFor(kdc, 0, 445)}
+	endpoints = append(endpoints, kerberosPolicyEndpoints(c.auth, kdc)...)
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   capability("operate.adops.backupkey", "Retrieve the domain DPAPI backup key via MS-BKRP", "high", model.MutationWrite),
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun,
-		Targets: []string{kdc}, Endpoints: []policy.Endpoint{endpointFor(kdc, 0, 445)}, Args: args,
+		Targets: []string{kdc}, Endpoints: endpoints, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		opts.Host = approvedHost(approved, kdc)
+		pinned, ok := policy.FirstApprovedEndpoint(approved, kdc, 445)
+		if !ok {
+			return "", nil, fmt.Errorf("policy allowed target but returned no pinned endpoint")
+		}
+		opts.Host = pinned.DialHost()
+		if c.auth.Kerberos {
+			binding, berr := policy.PinKerberosKDC(approved, logicalKDCHost(c.auth, kdc), authRealmKDCs(c.auth))
+			if berr != nil {
+				return "", nil, berr
+			}
+			opts.KDC = binding.Home
+			opts.RealmKDCs = binding.Realms
+		}
 		raw, err := rpc.RetrieveBackupKey(opts)
 		if err != nil {
 			return "", nil, err
@@ -360,12 +390,26 @@ func runAccountOps(args []string, stdout, stderr io.Writer) int {
 		aliasRID = uint32(*rid)
 	}
 	opts := hostOpsFromAuth(c.auth, target)
+	endpoints := []policy.Endpoint{endpointFor(target, 0, 445)}
+	endpoints = append(endpoints, kerberosPolicyEndpoints(c.auth, target)...)
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   capability("operate.adops.account."+action, "Enumerate local account/alias membership via SAMR", "medium", model.MutationRead),
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun,
-		Targets: []string{target}, Endpoints: []policy.Endpoint{endpointFor(target, 0, 445)}, Args: args,
+		Targets: []string{target}, Endpoints: endpoints, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		opts.Host = approvedHost(approved, target)
+		pinned, ok := policy.FirstApprovedEndpoint(approved, target, 445)
+		if !ok {
+			return "", nil, fmt.Errorf("policy allowed target but returned no pinned endpoint")
+		}
+		opts.Host = pinned.DialHost()
+		if c.auth.Kerberos {
+			binding, berr := policy.PinKerberosKDC(approved, logicalKDCHost(c.auth, target), authRealmKDCs(c.auth))
+			if berr != nil {
+				return "", nil, berr
+			}
+			opts.KDC = binding.Home
+			opts.RealmKDCs = binding.Realms
+		}
 		sids, err := rpc.LocalAliasMembers(opts, aliasRID)
 		if err != nil {
 			return "", nil, err

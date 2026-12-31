@@ -61,9 +61,40 @@ func authRealmKDCs(a cli.AuthFlags) map[string]string {
 	}
 	out := make(map[string]string, len(a.RealmKDCs))
 	for realm, kdc := range a.RealmKDCs {
-		out[realm] = kdc
+		out[strings.ToUpper(strings.TrimSpace(realm))] = strings.TrimSpace(kdc)
 	}
 	return out
+}
+
+func logicalKDCHost(a cli.AuthFlags, targetHost string) string {
+	if host := strings.TrimSpace(a.DC); host != "" {
+		return host
+	}
+	return strings.TrimSpace(targetHost)
+}
+
+func kerberosPolicyEndpoints(a cli.AuthFlags, targetHost string) []policy.Endpoint {
+	if !a.Kerberos {
+		return nil
+	}
+	return policy.KerberosKDCEndpoints(logicalKDCHost(a, targetHost), authRealmKDCs(a))
+}
+
+func pinAuthKerberos(a cli.AuthFlags, approved []policy.Endpoint, targetHost string) (cli.AuthFlags, error) {
+	if !a.Kerberos {
+		return a, nil
+	}
+	binding, err := policy.PinKerberosKDC(approved, logicalKDCHost(a, targetHost), authRealmKDCs(a))
+	if err != nil {
+		return a, err
+	}
+	a.DC = binding.Home
+	if binding.Realms != nil {
+		a.RealmKDCs = cli.RealmKDCList(binding.Realms)
+	} else {
+		a.RealmKDCs = nil
+	}
+	return a, nil
 }
 
 func rpcOptionsFromAuth(a cli.AuthFlags, host, serverName string, port int) rpc.HostOpsOptions {
@@ -77,6 +108,18 @@ func rpcOptionsFromAuth(a cli.AuthFlags, host, serverName string, port int) rpc.
 
 func (c *hostCommon) rpcOptionsWithHost(host string) rpc.HostOpsOptions {
 	return rpcOptionsFromAuth(c.auth, host, strings.TrimSpace(c.target), c.port)
+}
+
+func (c *hostCommon) pinnedRPCOptions(approved []policy.Endpoint, pinnedHost string) (rpc.HostOpsOptions, error) {
+	pinnedAuth, err := pinAuthKerberos(c.auth, approved, strings.TrimSpace(c.target))
+	if err != nil {
+		return rpc.HostOpsOptions{}, err
+	}
+	return rpcOptionsFromAuth(pinnedAuth, pinnedHost, strings.TrimSpace(c.target), c.port), nil
+}
+
+func (c *hostCommon) kerberosEndpoints() []policy.Endpoint {
+	return kerberosPolicyEndpoints(c.auth, strings.TrimSpace(c.target))
 }
 
 func (c *hostCommon) targetEndpoint() policy.Endpoint {
@@ -110,13 +153,25 @@ func coercionCallbackEndpoint(unc string) (policy.Endpoint, error) {
 	return policy.Endpoint{Host: host, Port: 445}, nil
 }
 
-func (c *hostCommon) smbCredentials() smb.Credentials {
+func smbCredentialsFromAuth(a cli.AuthFlags, serverName string) smb.Credentials {
 	return smb.Credentials{
-		Domain: c.auth.Domain, User: c.auth.User, Password: c.auth.Password, Hashes: c.auth.Hashes,
-		Kerberos: c.auth.Kerberos, KDC: c.auth.DC, Realm: strings.ToUpper(strings.TrimSpace(c.auth.Domain)),
-		CCache: c.auth.CCache, Kirbi: c.auth.Kirbi, Keytab: c.auth.Keytab, AESKey: c.auth.AESKey,
-		SPN: c.auth.SPN, ServerName: strings.TrimSpace(c.target), RealmKDCs: authRealmKDCs(c.auth),
+		Domain: a.Domain, User: a.User, Password: a.Password, Hashes: a.Hashes,
+		Kerberos: a.Kerberos, KDC: a.DC, Realm: strings.ToUpper(strings.TrimSpace(a.Domain)),
+		CCache: a.CCache, Kirbi: a.Kirbi, Keytab: a.Keytab, AESKey: a.AESKey,
+		SPN: a.SPN, ServerName: serverName, RealmKDCs: authRealmKDCs(a),
 	}
+}
+
+func (c *hostCommon) smbCredentials() smb.Credentials {
+	return smbCredentialsFromAuth(c.auth, strings.TrimSpace(c.target))
+}
+
+func (c *hostCommon) pinnedSMBCredentials(approved []policy.Endpoint) (smb.Credentials, error) {
+	pinnedAuth, err := pinAuthKerberos(c.auth, approved, strings.TrimSpace(c.target))
+	if err != nil {
+		return smb.Credentials{}, err
+	}
+	return smbCredentialsFromAuth(pinnedAuth, strings.TrimSpace(c.target)), nil
 }
 
 func runReg(args []string, stdout, stderr io.Writer) int {
@@ -164,16 +219,21 @@ func runReg(args []string, stdout, stderr io.Writer) int {
 			return cli.ExitUsage
 		}
 	}
+	endpoints := []policy.Endpoint{c.targetEndpoint()}
+	endpoints = append(endpoints, c.kerberosEndpoints()...)
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   c.capability("operate.winops.reg."+action, "Remote registry "+action, mutation, risk),
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun, Confirmed: c.confirmed,
-		Targets: []string{strings.TrimSpace(c.target)}, Endpoints: []policy.Endpoint{c.targetEndpoint()}, Args: args,
+		Targets: []string{strings.TrimSpace(c.target)}, Endpoints: endpoints, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
 		pinned, perr := pinnedFromApproved(approved)
 		if perr != nil {
 			return "", nil, perr
 		}
-		opts := c.rpcOptionsWithHost(pinned.DialHost())
+		opts, oerr := c.pinnedRPCOptions(approved, pinned.DialHost())
+		if oerr != nil {
+			return "", nil, oerr
+		}
 		var err error
 		switch action {
 		case "set":
@@ -238,17 +298,22 @@ func runFile(args []string, stdout, stderr io.Writer) int {
 		mutation, risk = model.MutationDestructive, "high"
 	}
 	shareV, remoteV, localV, newV := *share, *remote, *local, *newPath
+	endpoints := []policy.Endpoint{c.targetEndpoint()}
+	endpoints = append(endpoints, c.kerberosEndpoints()...)
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   c.capability("operate.winops.file."+action, "Remote file "+action, mutation, risk),
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun, Confirmed: c.confirmed,
-		Targets: []string{strings.TrimSpace(c.target)}, Endpoints: []policy.Endpoint{c.targetEndpoint()}, Args: args,
+		Targets: []string{strings.TrimSpace(c.target)}, Endpoints: endpoints, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
 		pinned, perr := pinnedFromApproved(approved)
 		if perr != nil {
 			return "", nil, perr
 		}
 		host := pinned.DialHost()
-		creds := c.smbCredentials()
+		creds, cerr := c.pinnedSMBCredentials(approved)
+		if cerr != nil {
+			return "", nil, cerr
+		}
 		var err error
 		switch action {
 		case "put":
@@ -296,6 +361,7 @@ func runCoerce(args []string, stdout, stderr io.Writer) int {
 		return cli.ExitUsage
 	}
 	endpoints := []policy.Endpoint{c.targetEndpoint(), callback}
+	endpoints = append(endpoints, c.kerberosEndpoints()...)
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   c.capability("operate.winops.coerce."+m, "Remote authentication coercion via "+strings.ToUpper(m), model.MutationWrite, "high"),
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun,
@@ -305,7 +371,10 @@ func runCoerce(args []string, stdout, stderr io.Writer) int {
 		if perr != nil {
 			return "", nil, perr
 		}
-		opts := c.rpcOptionsWithHost(pinned.DialHost())
+		opts, oerr := c.pinnedRPCOptions(approved, pinned.DialHost())
+		if oerr != nil {
+			return "", nil, oerr
+		}
 		var err error
 		if m == "efsr" {
 			err = rpc.CoerceEFS(opts, unc)
@@ -337,16 +406,22 @@ func runEventLog(args []string, stdout, stderr io.Writer) int {
 		return cli.ExitUsage
 	}
 	ch, backupV := *channel, *backup
+	endpoints := []policy.Endpoint{c.targetEndpoint()}
+	endpoints = append(endpoints, c.kerberosEndpoints()...)
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   c.capability("operate.winops.eventlog.clear", "Clear a Windows event log", model.MutationDestructive, "high"),
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun, Confirmed: c.confirmed,
-		Targets: []string{strings.TrimSpace(c.target)}, Endpoints: []policy.Endpoint{c.targetEndpoint()}, Args: args,
+		Targets: []string{strings.TrimSpace(c.target)}, Endpoints: endpoints, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
 		pinned, perr := pinnedFromApproved(approved)
 		if perr != nil {
 			return "", nil, perr
 		}
-		if err := rpc.ClearEventLog(c.rpcOptionsWithHost(pinned.DialHost()), ch, backupV); err != nil {
+		opts, oerr := c.pinnedRPCOptions(approved, pinned.DialHost())
+		if oerr != nil {
+			return "", nil, oerr
+		}
+		if err := rpc.ClearEventLog(opts, ch, backupV); err != nil {
 			return "", nil, err
 		}
 		return fmt.Sprintf("event log %q cleared", ch), nil, nil
@@ -400,16 +475,21 @@ func runRPCCall(args []string, stdout, stderr io.Writer) int {
 	if tr == "tcp" {
 		endpoint = policy.Endpoint{Host: strings.TrimSpace(c.target), Port: c.port}
 	}
+	endpoints := []policy.Endpoint{endpoint}
+	endpoints = append(endpoints, c.kerberosEndpoints()...)
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   c.capability("operate.winops.rpc.call", "Expert raw DCE/RPC invocation", model.MutationDestructive, "critical"),
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, Confirmed: c.confirmed, DryRun: c.dryRun,
-		Targets: []string{strings.TrimSpace(c.target)}, Endpoints: []policy.Endpoint{endpoint}, Args: args,
+		Targets: []string{strings.TrimSpace(c.target)}, Endpoints: endpoints, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
 		pinned, perr := pinnedFromApproved(approved)
 		if perr != nil {
 			return "", nil, perr
 		}
-		opts := c.rpcOptionsWithHost(pinned.DialHost())
+		opts, oerr := c.pinnedRPCOptions(approved, pinned.DialHost())
+		if oerr != nil {
+			return "", nil, oerr
+		}
 		if tr == "tcp" {
 			opts.Port = pinned.Port
 		}
@@ -468,19 +548,25 @@ func runAdminRead(kind string, args []string, stdout, stderr io.Writer) int {
 	if targetPort == 0 {
 		targetPort = 445
 	}
+	endpoints := []policy.Endpoint{{Host: targetHost, Port: targetPort}}
+	endpoints = append(endpoints, kerberosPolicyEndpoints(c.auth, targetHost)...)
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   c.capability("operate.winops.admin."+kind, "Admin RPC read wrapper: "+kind, model.MutationRead, "medium"),
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun,
 		Targets:   []string{targetHost},
-		Endpoints: []policy.Endpoint{{Host: targetHost, Port: targetPort}},
+		Endpoints: endpoints,
 		Gate:      newAdminGate(),
 		Args:      args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		pinned, ok := (policy.Decision{Endpoints: approved}).First()
+		pinned, ok := policy.FirstApprovedEndpoint(approved, targetHost, targetPort)
 		if !ok {
 			return "", nil, fmt.Errorf("policy allowed target but returned no pinned endpoint")
 		}
-		ropts := rpcread.HostOpsOptions(rpcOptionsFromAuth(c.auth, pinned.DialHost(), targetHost, c.port))
+		hostOpts, oerr := c.pinnedRPCOptions(approved, pinned.DialHost())
+		if oerr != nil {
+			return "", nil, oerr
+		}
+		ropts := rpcread.HostOpsOptions(hostOpts)
 		var value any
 		var err error
 		switch kind {
@@ -540,16 +626,22 @@ func runAdminRPC(args []string, stdout, stderr io.Writer) int {
 		return cli.ExitUsage
 	}
 	pipe, opnumV := meta.Pipes[0], uint16(*opnum)
+	endpoints := []policy.Endpoint{c.targetEndpoint()}
+	endpoints = append(endpoints, c.kerberosEndpoints()...)
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   c.capability("operate.winops.admin.rpc", "Admin interface raw invocation: "+meta.Name, model.MutationDestructive, "critical"),
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, Confirmed: c.confirmed, DryRun: c.dryRun,
-		Targets: []string{strings.TrimSpace(c.target)}, Endpoints: []policy.Endpoint{c.targetEndpoint()}, Args: args,
+		Targets: []string{strings.TrimSpace(c.target)}, Endpoints: endpoints, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
 		pinned, perr := pinnedFromApproved(approved)
 		if perr != nil {
 			return "", nil, perr
 		}
-		resp, err := rpc.InvokeRaw(c.rpcOptionsWithHost(pinned.DialHost()), meta.UUID, meta.Major, meta.Minor, pipe, opnumV, stubBytes)
+		opts, oerr := c.pinnedRPCOptions(approved, pinned.DialHost())
+		if oerr != nil {
+			return "", nil, oerr
+		}
+		resp, err := rpc.InvokeRaw(opts, meta.UUID, meta.Major, meta.Minor, pipe, opnumV, stubBytes)
 		if err != nil {
 			return "", nil, err
 		}

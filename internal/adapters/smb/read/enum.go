@@ -13,7 +13,7 @@ import (
 	"github.com/TheManticoreProject/Manticore/windows/credentials"
 	"github.com/TheManticoreProject/Manticore/windows/fileflags"
 
-	adkerb "github.com/Ganron007/AD-IOE/internal/adapters/kerberos"
+	adkerb "github.com/Ganron007/AD-IOE/internal/adapters/kerberos/auth"
 	"github.com/Ganron007/AD-IOE/internal/core/fsutil"
 )
 

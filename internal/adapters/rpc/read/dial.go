@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	adkerb "github.com/Ganron007/AD-IOE/internal/adapters/kerberos"
+	adkerb "github.com/Ganron007/AD-IOE/internal/adapters/kerberos/auth"
 	smbclient "github.com/TheManticoreProject/Manticore/network/smb/client"
 	"github.com/TheManticoreProject/Manticore/windows/credentials"
 )

@@ -145,12 +145,18 @@ func runService(args []string, stdout, stderr io.Writer) int {
 	}
 	capability := policy.Capability{ID: "operate.winops.service." + action, Tool: "adioe-winops", Pillar: policy.PillarOperate, Summary: "Service " + action, Mutation: mutation, TargetKinds: []string{"smb", "rpc"}, RequiresEngagement: true, RequiresScope: true, Risk: risk}
 	nameV, dispV, binV := *name, *display, *binPath
-	return oprun.ExecutePinned(oprun.Spec{Capability: capability, WorkspaceDir: *wsDir, Authorized: *authorized, DryRun: *dryRun, Confirmed: *confirmed, Targets: []string{targetHost}, Endpoints: []policy.Endpoint{{Host: targetHost, Port: targetPort}}, Args: args}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
+	endpoints := []policy.Endpoint{{Host: targetHost, Port: targetPort}}
+	endpoints = append(endpoints, kerberosPolicyEndpoints(auth, targetHost)...)
+	return oprun.ExecutePinned(oprun.Spec{Capability: capability, WorkspaceDir: *wsDir, Authorized: *authorized, DryRun: *dryRun, Confirmed: *confirmed, Targets: []string{targetHost}, Endpoints: endpoints, Args: args}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
 		pinned, perr := pinnedFromApproved(approved)
 		if perr != nil {
 			return "", nil, perr
 		}
-		opts := rpcOptionsFromAuth(auth, pinned.DialHost(), targetHost, *port)
+		pinnedAuth, kerr := pinAuthKerberos(auth, approved, targetHost)
+		if kerr != nil {
+			return "", nil, kerr
+		}
+		opts := rpcOptionsFromAuth(pinnedAuth, pinned.DialHost(), targetHost, *port)
 		var (
 			msg string
 			err error
@@ -209,12 +215,18 @@ func runTask(args []string, stdout, stderr io.Writer) int {
 	}
 	capability := policy.Capability{ID: "operate.winops.task." + action, Tool: "adioe-winops", Pillar: policy.PillarOperate, Summary: "Scheduled task " + action, Mutation: mutation, TargetKinds: []string{"smb", "rpc"}, RequiresEngagement: true, RequiresScope: true, Risk: "high"}
 	nameV, cmdV := *name, *command
-	return oprun.ExecutePinned(oprun.Spec{Capability: capability, WorkspaceDir: *wsDir, Authorized: *authorized, DryRun: *dryRun, Confirmed: *confirmed, Targets: []string{targetHost}, Endpoints: []policy.Endpoint{{Host: targetHost, Port: targetPort}}, Args: args}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
+	endpoints := []policy.Endpoint{{Host: targetHost, Port: targetPort}}
+	endpoints = append(endpoints, kerberosPolicyEndpoints(auth, targetHost)...)
+	return oprun.ExecutePinned(oprun.Spec{Capability: capability, WorkspaceDir: *wsDir, Authorized: *authorized, DryRun: *dryRun, Confirmed: *confirmed, Targets: []string{targetHost}, Endpoints: endpoints, Args: args}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
 		pinned, perr := pinnedFromApproved(approved)
 		if perr != nil {
 			return "", nil, perr
 		}
-		opts := rpcOptionsFromAuth(auth, pinned.DialHost(), targetHost, *port)
+		pinnedAuth, kerr := pinAuthKerberos(auth, approved, targetHost)
+		if kerr != nil {
+			return "", nil, kerr
+		}
+		opts := rpcOptionsFromAuth(pinnedAuth, pinned.DialHost(), targetHost, *port)
 		var (
 			msg string
 			err error
@@ -272,15 +284,21 @@ func runExec(args []string, stdout, stderr io.Writer) int {
 		Summary: "Remote execution via " + strings.ToUpper(m), Mutation: model.MutationWrite,
 		TargetKinds: []string{"smb", "rpc"}, RequiresEngagement: true, RequiresScope: true, Risk: "high",
 	}
+	endpoints := []policy.Endpoint{{Host: targetHost, Port: targetPort}}
+	endpoints = append(endpoints, kerberosPolicyEndpoints(auth, targetHost)...)
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability: capability, WorkspaceDir: *wsDir, Authorized: *authorized, DryRun: *dryRun,
-		Targets: []string{targetHost}, Endpoints: []policy.Endpoint{{Host: targetHost, Port: targetPort}}, Args: args,
+		Targets: []string{targetHost}, Endpoints: endpoints, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
 		pinned, perr := pinnedFromApproved(approved)
 		if perr != nil {
 			return "", nil, perr
 		}
-		opts := rpcOptionsFromAuth(auth, pinned.DialHost(), targetHost, *port)
+		pinnedAuth, kerr := pinAuthKerberos(auth, approved, targetHost)
+		if kerr != nil {
+			return "", nil, kerr
+		}
+		opts := rpcOptionsFromAuth(pinnedAuth, pinned.DialHost(), targetHost, *port)
 		var (
 			msg string
 			err error

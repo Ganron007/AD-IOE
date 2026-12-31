@@ -35,16 +35,22 @@ func runADCSInventory(args []string, posture bool, stdout, stderr io.Writer) int
 		return cli.ExitUsage
 	}
 	host := strings.TrimSpace(c.auth.DC)
+	endpoints := []policy.Endpoint{ldapEndpoint(host, c.port, c.auth.LDAPS)}
+	endpoints = append(endpoints, kerberosEndpointsFor(c.auth, host)...)
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   capFor("operate.adcsops."+name, "ADCS inventory and ESC posture", "medium", model.MutationRead),
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun, Targets: []string{host},
-		Endpoints: []policy.Endpoint{ldapEndpoint(host, c.port, c.auth.LDAPS)}, Args: args,
+		Endpoints: endpoints, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
+		pinnedKDC, pinnedRealms, kerr := pinnedKerberosFor(c.auth, approved, host)
+		if kerr != nil {
+			return "", nil, kerr
+		}
 		client, err := directory.Connect(directory.ConnectOptions{
 			Host: host, DialHost: ldapDialHost(approved, host, c.auth), Port: c.port, Domain: c.auth.Domain, User: c.auth.User, Password: c.auth.Password, Hashes: c.auth.Hashes,
 			UseLDAPS: c.auth.LDAPS, UseKerberos: c.auth.Kerberos, StartTLS: c.auth.StartTLS, InsecureSkipVerify: c.auth.Insecure,
-			KDC: c.auth.DC, Realm: c.realmValue(), CCache: c.auth.CCache, Kirbi: c.auth.Kirbi,
-			Keytab: c.auth.Keytab, AESKey: c.auth.AESKey, RealmKDCs: authRealmKDCs(c.auth),
+			KDC: pinnedKDC, Realm: c.realmValue(), CCache: c.auth.CCache, Kirbi: c.auth.Kirbi,
+			Keytab: c.auth.Keytab, AESKey: c.auth.AESKey, RealmKDCs: pinnedRealms,
 		})
 		if err != nil {
 			return "", nil, err

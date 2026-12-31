@@ -213,6 +213,51 @@ func workspaceSummary(w *corews.Workspace) report.WorkspaceSummary {
 	}
 }
 
+// newGate builds the policy gate used by snapshot; tests replace it with a
+// fake resolver so default tests perform no DNS I/O.
+var newGate = func() *policy.Gate { return &policy.Gate{} }
+
+// connectDirectory is a seam for tests to capture pinned directory options
+// without performing network I/O.
+var connectDirectory = directory.Connect
+
+func authRealmKDCs(a cli.AuthFlags) map[string]string {
+	if len(a.RealmKDCs) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(a.RealmKDCs))
+	for realm, kdc := range a.RealmKDCs {
+		out[strings.ToUpper(strings.TrimSpace(realm))] = strings.TrimSpace(kdc)
+	}
+	return out
+}
+
+func logicalKDCHost(a cli.AuthFlags, fallback string) string {
+	if host := strings.TrimSpace(a.DC); host != "" {
+		return host
+	}
+	return strings.TrimSpace(fallback)
+}
+
+func snapshotKerberosEndpoints(a cli.AuthFlags, targetHost string) []policy.Endpoint {
+	if !a.Kerberos {
+		return nil
+	}
+	return policy.KerberosKDCEndpoints(logicalKDCHost(a, targetHost), authRealmKDCs(a))
+}
+
+func pinnedKerberos(a cli.AuthFlags, approved []policy.Endpoint, fallbackHost string) (string, map[string]string, error) {
+	realms := authRealmKDCs(a)
+	if !a.Kerberos {
+		return strings.TrimSpace(a.DC), realms, nil
+	}
+	binding, err := policy.PinKerberosKDC(approved, logicalKDCHost(a, fallbackHost), realms)
+	if err != nil {
+		return "", nil, err
+	}
+	return binding.Home, binding.Realms, nil
+}
+
 func renderTo(stdout, stderr io.Writer, format string, data report.Data, output string) int {
 	normalized := strings.ToLower(strings.TrimSpace(format))
 	if normalized == "yml" {
@@ -296,7 +341,7 @@ func runSnapshot(args []string, stdout, stderr io.Writer) int {
 		Summary: "Live AD LDAP snapshot", Mutation: model.MutationRead,
 		TargetKinds: []string{"ldap"}, RequiresScope: true, Risk: "medium",
 	}
-	gate := &policy.Gate{}
+	gate := newGate()
 	ldapPort := *port
 	if ldapPort == 0 {
 		if auth.LDAPS {
@@ -305,9 +350,11 @@ func runSnapshot(args []string, stdout, stderr io.Writer) int {
 			ldapPort = 389
 		}
 	}
+	endpoints := []policy.Endpoint{{Host: host, Port: ldapPort}}
+	endpoints = append(endpoints, snapshotKerberosEndpoints(auth, host)...)
 	decision, err := gate.Authorize(policy.Request{
 		Capability: capability, Workspace: w,
-		Endpoints: []policy.Endpoint{{Host: host, Port: ldapPort}},
+		Endpoints: endpoints,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
@@ -316,9 +363,14 @@ func runSnapshot(args []string, stdout, stderr io.Writer) int {
 		}
 		return cli.ExitError
 	}
-	pinned, ok := decision.First()
+	pinned, ok := policy.FirstApprovedEndpoint(decision.Endpoints, host, ldapPort)
 	if !ok {
 		fmt.Fprintln(stderr, "error: policy allowed target but returned no pinned endpoint")
+		return cli.ExitError
+	}
+	pinnedKDC, realmKDCs, err := pinnedKerberos(auth, decision.Endpoints, host)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
 		return cli.ExitError
 	}
 	dialHost := host
@@ -328,14 +380,10 @@ func runSnapshot(args []string, stdout, stderr io.Writer) int {
 	if (!auth.LDAPS && !auth.StartTLS) || auth.Insecure {
 		dialHost = pinned.DialHost()
 	}
-	realmKDCs := make(map[string]string, len(auth.RealmKDCs))
-	for realm, kdc := range auth.RealmKDCs {
-		realmKDCs[realm] = kdc
-	}
-	client, err := directory.Connect(directory.ConnectOptions{
+	client, err := connectDirectory(directory.ConnectOptions{
 		Host: host, DialHost: dialHost, Port: ldapPort, Domain: auth.Domain, User: auth.User, Password: auth.Password, Hashes: auth.Hashes,
 		UseLDAPS: auth.LDAPS, UseKerberos: auth.Kerberos, StartTLS: auth.StartTLS, InsecureSkipVerify: auth.Insecure,
-		KDC: auth.DC, Realm: strings.ToUpper(strings.TrimSpace(auth.Domain)),
+		KDC: pinnedKDC, Realm: strings.ToUpper(strings.TrimSpace(auth.Domain)),
 		CCache: auth.CCache, Kirbi: auth.Kirbi, Keytab: auth.Keytab, AESKey: auth.AESKey, RealmKDCs: realmKDCs,
 	})
 	if err != nil {

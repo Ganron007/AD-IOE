@@ -108,11 +108,19 @@ func register(fs *flag.FlagSet, c *common) {
 	fs.StringVar(&c.keyIn, "key", "", "private key PEM path")
 }
 
-func approvedHost(approved []policy.Endpoint, fallback string) string {
-	if len(approved) == 0 {
-		return fallback
+func applyCertRequestPinning(opts *rpc.CertRequestOptions, auth cli.AuthFlags, approved []policy.Endpoint, host string, reqPort int) error {
+	pinned, ok := policy.FirstApprovedEndpoint(approved, host, reqPort)
+	if !ok {
+		return fmt.Errorf("policy allowed target but returned no pinned endpoint")
 	}
-	return approved[0].DialHost()
+	pinnedKDC, pinnedRealms, err := pinnedKerberosFor(auth, approved, host)
+	if err != nil {
+		return err
+	}
+	opts.Host = pinned.DialHost()
+	opts.KDC = pinnedKDC
+	opts.RealmKDCs = pinnedRealms
+	return nil
 }
 
 func ldapEndpoint(host string, port int, useLDAPS bool) policy.Endpoint {
@@ -159,38 +167,120 @@ func authRealmKDCs(a cli.AuthFlags) map[string]string {
 	}
 	out := make(map[string]string, len(a.RealmKDCs))
 	for realm, kdc := range a.RealmKDCs {
-		out[realm] = kdc
+		out[strings.ToUpper(strings.TrimSpace(realm))] = strings.TrimSpace(kdc)
 	}
 	return out
+}
+
+func logicalKDCHost(a cli.AuthFlags, fallback string) string {
+	if host := strings.TrimSpace(a.DC); host != "" {
+		return host
+	}
+	return strings.TrimSpace(fallback)
+}
+
+func kerberosEndpointsFor(a cli.AuthFlags, fallback string) []policy.Endpoint {
+	if !a.Kerberos {
+		return nil
+	}
+	return policy.KerberosKDCEndpoints(logicalKDCHost(a, fallback), authRealmKDCs(a))
+}
+
+func pinnedKerberosFor(a cli.AuthFlags, approved []policy.Endpoint, fallback string) (string, map[string]string, error) {
+	realms := authRealmKDCs(a)
+	if !a.Kerberos {
+		return strings.TrimSpace(a.DC), realms, nil
+	}
+	binding, err := policy.PinKerberosKDC(approved, logicalKDCHost(a, fallback), realms)
+	if err != nil {
+		return "", nil, err
+	}
+	return binding.Home, binding.Realms, nil
 }
 
 func capFor(id, summary, risk string, mutation model.Mutation) policy.Capability {
 	return policy.Capability{ID: id, Tool: "adioe-adcsops", Pillar: policy.PillarOperate, Summary: summary, Mutation: mutation, TargetKinds: []string{"ldap", "smb", "kdc"}, RequiresEngagement: true, RequiresScope: true, Risk: risk}
 }
 
-func saveADCSSecret(w *corews.Workspace, key string, data []byte, stderr io.Writer) ([]string, error) {
-	if !cli.ActiveGlobal().SaveSecrets {
+// saveVaultSecrets is a test seam for the vault.save operation; production
+// always uses cli.SaveVaultSecrets, which prompts for the passphrase once.
+var saveVaultSecrets = cli.SaveVaultSecrets
+
+func saveADCSVaultSecrets(w *corews.Workspace, entries map[string][]byte, stderr io.Writer) ([]string, error) {
+	if len(entries) == 0 {
 		return nil, nil
 	}
 	if w == nil {
 		return nil, fmt.Errorf("vault: workspace is required")
 	}
-	path, err := cli.SaveVaultSecrets(w, map[string][]byte{key: data}, stderr)
+	path, err := saveVaultSecrets(w, entries, stderr)
 	if err != nil {
 		return nil, fmt.Errorf("vault: %w", err)
 	}
 	return []string{path}, nil
 }
 
-func saveADCSSecretFile(w *corews.Workspace, key, path string, stderr io.Writer) ([]string, error) {
-	if !cli.ActiveGlobal().SaveSecrets || strings.TrimSpace(path) == "" {
-		return nil, nil
-	}
+func readADCSSecretFile(path string) ([]byte, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("vault: read %s: %w", path, err)
 	}
-	return saveADCSSecret(w, key, raw, stderr)
+	return raw, nil
+}
+
+// requestSecretEntries collects the cert and key from one certificate request
+// into a single vault batch.
+func requestSecretEntries(certPath, keyPath string) (map[string][]byte, error) {
+	entries := make(map[string][]byte, 2)
+	for _, item := range []struct{ key, path string }{
+		{"adcsops/request.cert", certPath},
+		{"adcsops/request.key", keyPath},
+	} {
+		raw, err := readADCSSecretFile(item.path)
+		if err != nil {
+			return nil, err
+		}
+		entries[item.key] = raw
+	}
+	return entries, nil
+}
+
+// pkinitSecretEntries collects the PKINIT NT hash and optional ccache into a
+// single vault batch.
+func pkinitSecretEntries(ntHash, ccachePath string) (map[string][]byte, error) {
+	entries := map[string][]byte{"adcsops/pkinit.nt_hash": []byte(ntHash + "\n")}
+	if strings.TrimSpace(ccachePath) != "" {
+		raw, err := readADCSSecretFile(ccachePath)
+		if err != nil {
+			return nil, err
+		}
+		entries["adcsops/pkinit.ccache"] = raw
+	}
+	return entries, nil
+}
+
+// chainSecretEntries collects the chain cert, key, NT hash and optional ccache
+// into a single vault batch.
+func chainSecretEntries(certPath, keyPath, ntHash, ccachePath string) (map[string][]byte, error) {
+	entries := map[string][]byte{"adcsops/chain.nt_hash": []byte(ntHash + "\n")}
+	for _, item := range []struct{ key, path string }{
+		{"adcsops/chain.cert", certPath},
+		{"adcsops/chain.key", keyPath},
+	} {
+		raw, err := readADCSSecretFile(item.path)
+		if err != nil {
+			return nil, err
+		}
+		entries[item.key] = raw
+	}
+	if strings.TrimSpace(ccachePath) != "" {
+		raw, err := readADCSSecretFile(ccachePath)
+		if err != nil {
+			return nil, err
+		}
+		entries["adcsops/chain.ccache"] = raw
+	}
+	return entries, nil
 }
 
 func runRequest(args []string, stdout, stderr io.Writer) int {
@@ -211,26 +301,31 @@ func runRequest(args []string, stdout, stderr io.Writer) int {
 		reqPort = 445
 	}
 	opts := rpc.CertRequestOptions{Host: host, Port: reqPort, Domain: c.auth.Domain, User: c.auth.User, Password: c.auth.Password, Hashes: c.auth.Hashes, Kerberos: c.auth.Kerberos, KDC: c.auth.DC, Realm: c.realmValue(), CCache: c.auth.CCache, Kirbi: c.auth.Kirbi, Keytab: c.auth.Keytab, AESKey: c.auth.AESKey, SPN: c.auth.SPN, ServerName: host, RealmKDCs: authRealmKDCs(c.auth), CAName: c.ca, Template: c.template, CommonName: *cn, OutCertPath: c.certOut, OutKeyPath: c.keyOut}
+	endpoints := []policy.Endpoint{tcpEndpoint(host, reqPort, 445)}
+	endpoints = append(endpoints, kerberosEndpointsFor(c.auth, host)...)
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   capFor("operate.adcsops.request", "Request a certificate via ICertPassage", "high", model.MutationWrite),
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun, Targets: []string{host},
-		Endpoints: []policy.Endpoint{tcpEndpoint(host, reqPort, 445)}, Args: args,
+		Endpoints: endpoints, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		opts.Host = approvedHost(approved, host)
+		if err := applyCertRequestPinning(&opts, c.auth, approved, host, reqPort); err != nil {
+			return "", nil, err
+		}
 		if _, err := rpc.RequestCertificate(opts); err != nil {
 			return "", nil, err
 		}
 		artifacts := []string{c.certOut, c.keyOut}
-		vaultArtifacts, verr := saveADCSSecretFile(w, "adcsops/request.cert", c.certOut, stderr)
-		if verr != nil {
-			return "", nil, verr
+		if cli.ActiveGlobal().SaveSecrets {
+			entries, err := requestSecretEntries(c.certOut, c.keyOut)
+			if err != nil {
+				return "", artifacts, err
+			}
+			vaultArtifacts, verr := saveADCSVaultSecrets(w, entries, stderr)
+			if verr != nil {
+				return "", artifacts, verr
+			}
+			artifacts = append(artifacts, vaultArtifacts...)
 		}
-		artifacts = append(artifacts, vaultArtifacts...)
-		vaultArtifacts, verr = saveADCSSecretFile(w, "adcsops/request.key", c.keyOut, stderr)
-		if verr != nil {
-			return "", nil, verr
-		}
-		artifacts = append(artifacts, vaultArtifacts...)
 		return fmt.Sprintf("certificate written to %s (key %s)", c.certOut, c.keyOut), artifacts, nil
 	})
 }
@@ -264,28 +359,37 @@ func runPKINIT(args []string, stdout, stderr io.Writer) int {
 		CertPath: c.certIn, KeyPath: c.keyIn, PFXPath: *pfx, PFXPassword: *pfxPassword, OutCCache: *out,
 		KDCCertPath: c.auth.PKINITKDCCert, KDCAnchorPaths: []string(c.auth.PKINITCAs), InsecureSkipKDCVerification: c.auth.PKINITInsecure,
 	}
+	var realmKDCs map[string]string
+	if c.auth.Kerberos {
+		realmKDCs = authRealmKDCs(c.auth)
+	}
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   capFor("operate.adcsops.pkinit", "Obtain a TGT via PKINIT and unhide the NT hash", "high", model.MutationWrite),
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun, Targets: []string{host},
-		Endpoints: []policy.Endpoint{tcpEndpoint(host, 0, 88)}, Args: args,
+		Endpoints: policy.KerberosKDCEndpoints(host, realmKDCs), Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		opts.KDC = approvedHost(approved, host)
+		kdcEndpoint, ok := policy.FirstApprovedEndpoint(approved, host, 88)
+		if !ok {
+			return "", nil, fmt.Errorf("policy allowed target but returned no pinned KDC endpoint")
+		}
+		opts.KDC = kdcEndpoint.DialHost()
 		hash, err := kerberos.PKINITGetTGT(opts)
 		if err != nil {
 			return "", nil, err
 		}
 		fmt.Fprintf(stdout, "nt_hash: %s\n", hash)
 		var artifacts []string
-		vaultArtifacts, verr := saveADCSSecret(w, "adcsops/pkinit.nt_hash", []byte(hash+"\n"), stderr)
-		if verr != nil {
-			return "", nil, verr
-		}
-		artifacts = append(artifacts, vaultArtifacts...)
 		if strings.TrimSpace(*out) != "" {
-			artifacts = append([]string{*out}, artifacts...)
-			vaultArtifacts, verr = saveADCSSecretFile(w, "adcsops/pkinit.ccache", *out, stderr)
+			artifacts = append(artifacts, *out)
+		}
+		if cli.ActiveGlobal().SaveSecrets {
+			entries, err := pkinitSecretEntries(hash, *out)
+			if err != nil {
+				return "", artifacts, err
+			}
+			vaultArtifacts, verr := saveADCSVaultSecrets(w, entries, stderr)
 			if verr != nil {
-				return "", nil, verr
+				return "", artifacts, verr
 			}
 			artifacts = append(artifacts, vaultArtifacts...)
 		}
@@ -322,14 +426,29 @@ func runChain(args []string, stdout, stderr io.Writer) int {
 		CertPath: c.certOut, KeyPath: c.keyOut, OutCCache: *out,
 		KDCCertPath: c.auth.PKINITKDCCert, KDCAnchorPaths: []string(c.auth.PKINITCAs), InsecureSkipKDCVerification: c.auth.PKINITInsecure,
 	}
+	realmKDCs := map[string]string(nil)
+	if c.auth.Kerberos {
+		realmKDCs = authRealmKDCs(c.auth)
+	}
+	endpoints := []policy.Endpoint{tcpEndpoint(host, reqPort, 445)}
+	endpoints = append(endpoints, policy.KerberosKDCEndpoints(host, realmKDCs)...)
 	return oprun.ExecutePinned(oprun.Spec{
 		Capability:   capFor("operate.adcsops.chain", "Certificate request -> PKINIT TGT -> UnPAC-the-hash chain", "high", model.MutationWrite),
 		WorkspaceDir: c.wsDir, Authorized: c.authorized, DryRun: c.dryRun, Targets: []string{host},
-		Endpoints: []policy.Endpoint{tcpEndpoint(host, reqPort, 445), tcpEndpoint(host, 0, 88)}, Args: args,
+		Endpoints: endpoints, Args: args,
 	}, stdout, stderr, func(w *corews.Workspace, approved []policy.Endpoint) (string, []string, error) {
-		pinned := approvedHost(approved, host)
-		reqOpts.Host = pinned
-		pkOpts.KDC = pinned
+		pinnedReq, ok := policy.FirstApprovedEndpoint(approved, host, reqPort)
+		if !ok {
+			return "", nil, fmt.Errorf("policy allowed target but returned no pinned endpoint")
+		}
+		binding, berr := policy.PinKerberosKDC(approved, host, realmKDCs)
+		if berr != nil {
+			return "", nil, berr
+		}
+		reqOpts.Host = pinnedReq.DialHost()
+		reqOpts.KDC = binding.Home
+		reqOpts.RealmKDCs = binding.Realms
+		pkOpts.KDC = binding.Home
 		if _, err := rpc.RequestCertificate(reqOpts); err != nil {
 			return "", nil, err
 		}
@@ -339,24 +458,15 @@ func runChain(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stdout, "nt_hash: %s\n", hash)
 		artifacts := []string{c.certOut, c.keyOut}
-		for _, entry := range []struct{ key, path string }{
-			{"adcsops/chain.cert", c.certOut},
-			{"adcsops/chain.key", c.keyOut},
-		} {
-			vaultArtifacts, verr := saveADCSSecretFile(w, entry.key, entry.path, stderr)
-			if verr != nil {
-				return "", artifacts, verr
-			}
-			artifacts = append(artifacts, vaultArtifacts...)
-		}
-		vaultArtifacts, verr := saveADCSSecret(w, "adcsops/chain.nt_hash", []byte(hash+"\n"), stderr)
-		if verr != nil {
-			return "", artifacts, verr
-		}
-		artifacts = append(artifacts, vaultArtifacts...)
 		if strings.TrimSpace(*out) != "" {
 			artifacts = append(artifacts, *out)
-			vaultArtifacts, verr = saveADCSSecretFile(w, "adcsops/chain.ccache", *out, stderr)
+		}
+		if cli.ActiveGlobal().SaveSecrets {
+			entries, err := chainSecretEntries(c.certOut, c.keyOut, hash, *out)
+			if err != nil {
+				return "", artifacts, err
+			}
+			vaultArtifacts, verr := saveADCSVaultSecrets(w, entries, stderr)
 			if verr != nil {
 				return "", artifacts, verr
 			}

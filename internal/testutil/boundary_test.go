@@ -57,14 +57,18 @@ func TestManticoreImportsStayInsideAdapters(t *testing.T) {
 func TestInvestigatorLinksOnlyReadAdapterSurfaces(t *testing.T) {
 	_, file, _, _ := runtime.Caller(0)
 	root := filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
+	const module = "github.com/Ganron007/AD-IOE"
 	forbidden := map[string]bool{
-		"github.com/Ganron007/AD-IOE/internal/adapters/smb":             true,
-		"github.com/Ganron007/AD-IOE/internal/adapters/rpc":             true,
-		"github.com/Ganron007/AD-IOE/internal/adapters/directory":       true,
-		"github.com/Ganron007/AD-IOE/internal/adapters/kerberos":        true,
-		"github.com/Ganron007/AD-IOE/internal/adapters/acl/modify":      true,
-		"github.com/Ganron007/AD-IOE/internal/adapters/keycred/compose": true,
+		module + "/internal/adapters/smb":             true,
+		module + "/internal/adapters/rpc":             true,
+		module + "/internal/adapters/directory":       true,
+		module + "/internal/adapters/kerberos":        true,
+		module + "/internal/adapters/acl/modify":      true,
+		module + "/internal/adapters/keycred/compose": true,
 	}
+
+	// Direct tree checks remain as a fast guard against dead-code imports in
+	// read-side packages and investigator packs.
 	checkTree := func(dir string, forbidden map[string]bool) {
 		t.Helper()
 		fset := token.NewFileSet()
@@ -93,9 +97,77 @@ func TestInvestigatorLinksOnlyReadAdapterSurfaces(t *testing.T) {
 		}
 	}
 	checkTree("internal/packs/investigate", forbidden)
-	checkTree("internal/adapters/smb/read", map[string]bool{"github.com/Ganron007/AD-IOE/internal/adapters/smb": true})
-	checkTree("internal/adapters/rpc/read", map[string]bool{"github.com/Ganron007/AD-IOE/internal/adapters/rpc": true})
-	checkTree("internal/adapters/directory/read", map[string]bool{"github.com/Ganron007/AD-IOE/internal/adapters/directory": true})
+	checkTree("internal/adapters/smb/read", map[string]bool{module + "/internal/adapters/smb": true})
+	checkTree("internal/adapters/rpc/read", map[string]bool{module + "/internal/adapters/rpc": true})
+	checkTree("internal/adapters/directory/read", map[string]bool{module + "/internal/adapters/directory": true})
+
+	// Transitive dependency graph of every read-only/investigator binary. This
+	// catches indirect linkage such as smb/read -> kerberos (the regression this
+	// test was strengthened for) even when the direct import is in another
+	// package. Build a first-party import graph from non-test Go files.
+	graph := map[string][]string{}
+	fset := token.NewFileSet()
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if path != root && (name == "third_party" || name == "testdata" || name == ".git" || name == "vendor") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		dir := filepath.ToSlash(filepath.Dir(rel))
+		if dir == "." {
+			return nil
+		}
+		pkg := module + "/" + dir
+		f, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+		if err != nil {
+			return err
+		}
+		for _, imp := range f.Imports {
+			value, _ := strconv.Unquote(imp.Path.Value)
+			if value == module || strings.HasPrefix(value, module+"/") {
+				graph[pkg] = append(graph[pkg], value)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	investigatorTools := []string{"adforensics", "reghive", "adsnap", "netenum", "capscope", "ticketkit", "workspace"}
+	for _, tool := range investigatorTools {
+		start := module + "/cmd/adioe-" + tool
+		if _, ok := graph[start]; !ok {
+			t.Fatalf("missing first-party package %s", start)
+		}
+		visited := map[string]bool{}
+		queue := []string{start}
+		for len(queue) > 0 {
+			pkg := queue[0]
+			queue = queue[1:]
+			if visited[pkg] {
+				continue
+			}
+			visited[pkg] = true
+			if forbidden[pkg] {
+				t.Errorf("investigator binary adioe-%s transitively imports mutating adapter package %s", tool, pkg)
+				continue
+			}
+			queue = append(queue, graph[pkg]...)
+		}
+	}
 }
 
 func TestPacksDoNotDialOrListenDirectly(t *testing.T) {

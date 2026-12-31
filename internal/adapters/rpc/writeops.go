@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	adkerb "github.com/Ganron007/AD-IOE/internal/adapters/kerberos"
+	adkerb "github.com/Ganron007/AD-IOE/internal/adapters/kerberos/auth"
 	winspool "github.com/TheManticoreProject/Manticore/network/dcerpc/interfaces/12345678-1234-abcd-ef00-0123456789ab/1.0"
 	winspoolfunctions "github.com/TheManticoreProject/Manticore/network/dcerpc/interfaces/12345678-1234-abcd-ef00-0123456789ab/1.0/functions"
 	efsiface "github.com/TheManticoreProject/Manticore/network/dcerpc/interfaces/c681d488-d850-11d0-8c52-00c04fd90f7e/1.0"

@@ -141,36 +141,75 @@ func readCapability(cmd string, targetKinds []string) policy.Capability {
 // resolver so default tests perform no DNS I/O.
 var newGate = func() *policy.Gate { return &policy.Gate{} }
 
-// gate opens the workspace, authorizes the target host and port, resolves and
-// pins the target address, and returns the approved endpoint for dialing.
-func gate(cmd, wsDir, host string, port int, _ []string, stderr io.Writer) (*corews.Workspace, policy.Endpoint, int) {
+func logicalKDCHost(a cli.AuthFlags, targetHost string) string {
+	if host := strings.TrimSpace(a.DC); host != "" {
+		return host
+	}
+	return strings.TrimSpace(targetHost)
+}
+
+func kerberosEndpoints(a cli.AuthFlags, targetHost string) []policy.Endpoint {
+	if !a.Kerberos {
+		return nil
+	}
+	return policy.KerberosKDCEndpoints(logicalKDCHost(a, targetHost), authRealmKDCs(a))
+}
+
+func pinAuthKerberos(a cli.AuthFlags, approved []policy.Endpoint, targetHost string) (cli.AuthFlags, error) {
+	if !a.Kerberos {
+		return a, nil
+	}
+	binding, err := policy.PinKerberosKDC(approved, logicalKDCHost(a, targetHost), authRealmKDCs(a))
+	if err != nil {
+		return a, err
+	}
+	a.DC = binding.Home
+	if binding.Realms != nil {
+		a.RealmKDCs = cli.RealmKDCList(binding.Realms)
+	} else {
+		a.RealmKDCs = nil
+	}
+	return a, nil
+}
+
+// gate opens the workspace, authorizes the target host/port and (for -k) the
+// KDC port-88 endpoints, resolves and pins addresses, and returns the approved
+// target endpoint plus auth material with pinned KDC IPs.
+func gate(cmd, wsDir, host string, port int, auth cli.AuthFlags, _ []string, stderr io.Writer) (*corews.Workspace, policy.Endpoint, cli.AuthFlags, int) {
 	if strings.TrimSpace(wsDir) == "" {
 		fmt.Fprintln(stderr, "error: -w/--workspace <dir> is required")
-		return nil, policy.Endpoint{}, cli.ExitUsage
+		return nil, policy.Endpoint{}, cli.AuthFlags{}, cli.ExitUsage
 	}
 	w, err := corews.Open(wsDir)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
-		return nil, policy.Endpoint{}, cli.ExitError
+		return nil, policy.Endpoint{}, cli.AuthFlags{}, cli.ExitError
 	}
 	cap := readCapability(cmd, capabilityTargetKinds(cmd))
+	endpoints := []policy.Endpoint{{Host: host, Port: port}}
+	endpoints = append(endpoints, kerberosEndpoints(auth, host)...)
 	decision, err := newGate().Authorize(policy.Request{
 		Capability: cap, Workspace: w,
-		Endpoints: []policy.Endpoint{{Host: host, Port: port}},
+		Endpoints: endpoints,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		if policy.IsDenial(err) {
-			return nil, policy.Endpoint{}, cli.ExitPolicyDenied
+			return nil, policy.Endpoint{}, cli.AuthFlags{}, cli.ExitPolicyDenied
 		}
-		return nil, policy.Endpoint{}, cli.ExitError
+		return nil, policy.Endpoint{}, cli.AuthFlags{}, cli.ExitError
 	}
-	pinned, ok := decision.First()
+	pinned, ok := policy.FirstApprovedEndpoint(decision.Endpoints, host, port)
 	if !ok {
 		fmt.Fprintln(stderr, "error: policy allowed target but returned no pinned endpoint")
-		return nil, policy.Endpoint{}, cli.ExitError
+		return nil, policy.Endpoint{}, cli.AuthFlags{}, cli.ExitError
 	}
-	return w, pinned, cli.ExitOK
+	pinnedAuth, pinErr := pinAuthKerberos(auth, decision.Endpoints, host)
+	if pinErr != nil {
+		fmt.Fprintf(stderr, "error: %v\n", pinErr)
+		return nil, policy.Endpoint{}, cli.AuthFlags{}, cli.ExitError
+	}
+	return w, pinned, pinnedAuth, cli.ExitOK
 }
 
 func capabilityTargetKinds(cmd string) []string {
@@ -229,7 +268,7 @@ func runSMBInfo(args []string, stdout, stderr io.Writer) int {
 		return cli.ExitUsage
 	}
 	host := fs.Arg(0)
-	w, pinned, code := gate("info", wsDir, host, *port, args, stderr)
+	w, pinned, _, code := gate("info", wsDir, host, *port, cli.AuthFlags{}, args, stderr)
 	if code != cli.ExitOK {
 		return code
 	}
@@ -272,11 +311,11 @@ func runSMBShares(args []string, stdout, stderr io.Writer) int {
 		return cli.ExitUsage
 	}
 	host := fs.Arg(0)
-	w, pinned, code := gate("shares", wsDir, host, *port, args, stderr)
+	w, pinned, pinnedAuth, code := gate("shares", wsDir, host, *port, auth, args, stderr)
 	if code != cli.ExitOK {
 		return code
 	}
-	shares, err := smb.ListShares(pinned.DialHost(), *port, smbCredentials(auth, host), timeout)
+	shares, err := smb.ListShares(pinned.DialHost(), *port, smbCredentials(pinnedAuth, host), timeout)
 	if err != nil {
 		auditReadFailure(w, "shares", host, args, stderr)
 		fmt.Fprintf(stderr, "error: %v\n", err)
@@ -318,11 +357,11 @@ func runSMBLs(args []string, stdout, stderr io.Writer) int {
 	if fs.NArg() == 3 {
 		path = fs.Arg(2)
 	}
-	w, pinned, code := gate("ls", wsDir, host, *port, args, stderr)
+	w, pinned, pinnedAuth, code := gate("ls", wsDir, host, *port, auth, args, stderr)
 	if code != cli.ExitOK {
 		return code
 	}
-	entries, err := smb.ListDir(pinned.DialHost(), *port, smbCredentials(auth, host), share, path, *pattern, timeout)
+	entries, err := smb.ListDir(pinned.DialHost(), *port, smbCredentials(pinnedAuth, host), share, path, *pattern, timeout)
 	if err != nil {
 		auditReadFailure(w, "ls", host, args, stderr)
 		fmt.Fprintf(stderr, "error: %v\n", err)
@@ -364,11 +403,11 @@ func runSMBGet(args []string, stdout, stderr io.Writer) int {
 		return cli.ExitUsage
 	}
 	host, share, remote := fs.Arg(0), fs.Arg(1), fs.Arg(2)
-	w, pinned, code := gate("get", wsDir, host, *port, args, stderr)
+	w, pinned, pinnedAuth, code := gate("get", wsDir, host, *port, auth, args, stderr)
 	if code != cli.ExitOK {
 		return code
 	}
-	n, err := smb.GetFile(pinned.DialHost(), *port, smbCredentials(auth, host), share, remote, *out, timeout)
+	n, err := smb.GetFile(pinned.DialHost(), *port, smbCredentials(pinnedAuth, host), share, remote, *out, timeout)
 	if err != nil {
 		auditReadFailure(w, "get", host, args, stderr)
 		fmt.Fprintf(stderr, "error: %v\n", err)

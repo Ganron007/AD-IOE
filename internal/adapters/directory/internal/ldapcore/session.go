@@ -11,7 +11,7 @@ import (
 	mldap "github.com/TheManticoreProject/Manticore/network/ldap"
 	"github.com/TheManticoreProject/Manticore/windows/credentials"
 
-	adkerb "github.com/Ganron007/AD-IOE/internal/adapters/kerberos"
+	adkerb "github.com/Ganron007/AD-IOE/internal/adapters/kerberos/auth"
 )
 
 // ConnectOptions configures a live LDAP connection.
