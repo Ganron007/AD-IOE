@@ -12,6 +12,7 @@
     <img src="https://img.shields.io/badge/CGO-disabled-success.svg" alt="CGO disabled">
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg" alt="Platforms: Windows, Linux, macOS">
     <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT">
+    <img src="https://img.shields.io/badge/lab%20validation-pending-yellow.svg" alt="Lab validation pending">
   </p>
 </div>
 
@@ -23,25 +24,11 @@
 
 Most Active Directory tools are isolated scripts, single-purpose attack utilities, or reporting layers with no shared evidence model. AD-IOE unifies all three pillars:
 
-<table>
-  <tr>
-    <td width="33%" valign="top">
-      <h3>Investigate</h3>
-      <p><strong>Read-only by construction.</strong></p>
-      <p>Parse offline evidence (NTDS, SAM, SECURITY, hives, PCAPs, DPAPI), capture live LDAP snapshots, and enumerate SMB/RPC hosts. Mutating adapter packages are not linked in.</p>
-    </td>
-    <td width="33%" valign="top">
-      <h3>Operate</h3>
-      <p><strong>Policy-gated &amp; audited.</strong></p>
-      <p>Run authorized Kerberos, AD, ADCS, host, and relay operations behind scope checks, bounded engagement authorization, flag-only <code>--confirm</code> gates, and a hash-chained audit trail.</p>
-    </td>
-    <td width="33%" valign="top">
-      <h3>Emulate</h3>
-      <p><strong>Detection &amp; telemetry validation.</strong></p>
-      <p>Stand up SMB/RPC/LLMNR/NBNS decoy sensors and execute YAML adversary scenarios through the shared operate capability registry to validate defenses.</p>
-    </td>
-  </tr>
-</table>
+| Pillar | Guarantee | Capabilities |
+|---|---|---|
+| **Investigate** | *Read-only by construction.* | Parse offline evidence (NTDS, SAM, SECURITY, hives, PCAPs, DPAPI), capture live LDAP snapshots, and enumerate SMB/RPC hosts. Mutating adapter packages are not linked in. |
+| **Operate** | *Policy-gated & audited.* | Run authorized Kerberos, AD, ADCS, host, and relay operations behind scope checks, bounded engagement authorization, flag-only `--confirm` gates, and a hash-chained audit trail. |
+| **Emulate** | *Detection & telemetry validation.* | Stand up SMB/RPC/LLMNR/NBNS decoy sensors and execute YAML adversary scenarios through the shared operate capability registry to validate defenses. |
 
 The design principle is simple: **Manticore does the bytes; AD-IOE does the meaning.** Protocol mechanics and format parsing stay behind `internal/adapters`; `internal/core` owns the model, rules, policy, workspace, and reporting.
 
