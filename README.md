@@ -254,31 +254,6 @@ The workspace is an evidence container, not an encrypted enclave. Protect it wit
 
 ---
 
-## Repository layout
-
-```text
-AD-IOE/
-├── assets/                  # Theme-aware SVG logos & app mark
-├── cmd/                     # 14 thin adioe-* entry points
-├── internal/
-│   ├── adapters/            # Manticore/winacl boundary (read/write split)
-│   ├── cli/                 # Shared flags, exit codes, redaction, output
-│   ├── core/                # Model, policy, rules, workspace, report, vault
-│   ├── packs/               # Investigate / operate / emulate / utility packs
-│   └── testutil/            # Boundary & fixture helpers
-├── docs/                    # Architecture, security, user guide, cookbook
-├── examples/                # Example decoy configuration
-├── scenario-lib/            # Built-in YAML scenarios
-├── scripts/                 # Reproducible release packaging
-├── third_party/manticore/   # Read-only vendored dependency
-├── .github/workflows/       # CI and release workflows
-├── LICENSE                  # MIT license
-├── THIRD_PARTY_NOTICES.md   # Upstream license notices
-└── go.mod / go.sum          # Go module definition
-```
-
----
-
 ## Authorized use & license
 
 AD-IOE is intended strictly for authorized security testing, incident response, labs, and engagements with explicit written authorization. Operate and emulate capabilities are mutating or destructive; you are responsible for scope, authorization, and impact. **IBM i / AS/400 is explicitly out of scope.**
