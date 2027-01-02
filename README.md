@@ -217,28 +217,13 @@ adioe-kerbops gettgt -w ./eng01.adioe --authorized --dry-run \
 
 ## Workspace & safety model
 
-Every tool reads and writes the same local container:
+Every tool reads and writes one local `<name>.adioe/` container: `workspace.json` (scope and authorization), `manifest.jsonl` (SHA-256 evidence ledger), `audit.jsonl` (hash-chained actions), `workspace.db` (SQLite model and findings), plus `raw/`, `reports/`, `exports/`, and optional `vault.bin`.
 
-```text
-case01.adioe/
-├── workspace.json     # Identity, kind, profile, scope, authorization
-├── manifest.jsonl     # SHA-256 artifact ledger
-├── audit.jsonl        # Hash-chained action ledger (started/final records)
-├── workspace.db       # SQLite store: snapshots, entities, relations, findings, timeline
-├── raw/               # Content-addressed ingested evidence
-├── reports/           # Markdown / HTML / JSON / YAML / CSV reports
-├── exports/           # Explicit secret exports (0600, never automatic)
-└── vault.bin          # Optional ADIOEV2 Argon2id + AES-256-GCM secret vault
-```
+- **Read-only by construction** — investigator binaries link only read-side adapters, enforced by boundary tests.
+- **Fail-closed policy** — engagement authorization, scoped and pinned `(host, port)` targets (including KDC TCP/88 and `--realm-kdc`), `--authorized`, and flag-only `--confirm`; `--dry-run` performs no network I/O.
+- **Audited and secret-safe** — a `started` record precedes target-side effects; secrets never enter reports or audit logs; `--save-secrets` uses the `ADIOEV2` vault with one batched write per command.
 
-- **Read-only by construction** — investigator binaries link only read-side adapter packages; transitive linkage is checked by boundary tests.
-- **Fail-closed policy** — engagement workspace, bounded authorization window, target scope, `--authorized`, and flag-only `--confirm` for destructive capabilities. `--dry-run` performs lexical policy evaluation and audit only, with no DNS or target I/O.
-- **Resolved, pinned targets** — live authorization resolves A/AAAA records, applies exclusions to every address, enforces scoped ports, and pins exact `(host, port)` endpoints across `netenum`, `winops`, `adops`, `kerbops`, `adcsops`, relay/poison/decoy listeners, and `adsnap` plain/Kerberos LDAP. Kerberos operations authorize and pin TCP/88 KDC endpoints for the home KDC and any explicit `--realm-kdc` hosts; Kerberos raw RPC over TCP uses packet-privacy authentication. *(Verified LDAPS/StartTLS validates resolved addresses at authorization time but dials by logical hostname pending upstream Manticore pinning support.)*
-- **Hash-chained audit trail** — a `started` record is committed before any target-side effect and finalized with duration, artifacts, and pinned endpoints on success/error/panic.
-- **Secret hygiene** — no secrets in reports, manifests, or audit logs; private keys and exports use atomic `0600` helpers (`0700` dirs); KeyCredentialLink private material is rejected; `--save-secrets` uses the `ADIOEV2` vault (Argon2id + AES-256-GCM) with a hidden passphrase prompt and batches all entries for one invocation into a single vault write; Hashcat capture exports are default-off behind `--export-hashes`.
-- **Offline unit tests** — default tests use synthetic fixtures and fake transports only; live tests are environment-gated.
-
-The workspace is an evidence container, not an encrypted enclave. Protect it with OS permissions (NTFS ACLs on Windows). See [`docs/SECURITY.md`](docs/SECURITY.md) for the full threat model and known limitations.
+The workspace is an evidence container, not an encrypted enclave; protect it with OS permissions. See [`docs/SECURITY.md`](docs/SECURITY.md) for the full threat model and limitations.
 
 ---
 
